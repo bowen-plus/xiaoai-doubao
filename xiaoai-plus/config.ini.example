@@ -21,6 +21,7 @@ say_hello = Hi! I'm Doubao. Story or riddle?
 # on：唤醒、告别、说话中被唤醒词打断时，随机播一句预先录好的豆包语音（替代“嘀”）。
 # 语音放在 /data/xiaoai-plus/phrases/{greet,bye,listen}/，用 toolchain/gen-phrases.py 生成；
 # 目录不存在就还是提示音。开了它可以把 say_hello 留空，省掉一次云端开场白。
+# v0.1.0 安装包没有这一项，要自己编译。
 spoken_cues = off
 # Use a separate, tested keyword file when experimenting with a new wake word.
 keywords_file = /data/xiaoai-plus/keywords/keywords_doubao_repeat_end.txt
@@ -42,8 +43,9 @@ smart_turn_complete_ms = 1500
 smart_turn_open_ms = 4500
 absolute_timeout_seconds = 0
 duplex_mode = half
-# 仅 duplex_mode = full 且不开记忆后台时生效。subband：用 ch3 回采减掉音箱自己的声音，
-# 不压人声，豆包说话时也能直接插话打断（配合 protocol = v3）。apm：原来的处理。
+# 仅 duplex_mode = full 且 ordinary_barge_in 关闭时生效；v0.1.0 安装包没有这一项，要自己编译。
+# subband：用 ch3 回采减掉音箱自己的声音，不压人声，豆包说话时也能直接插话打断。apm：原来的处理。
+# subband 由贡献者在 protocol = v3 下测过；程序不拦其他组合（包括开记忆后台），我们没有测过。
 echo_canceller = apm
 # 0 disables the local guard while keeping usage records.
 daily_token_limit = 0
