@@ -48,6 +48,8 @@
 
 **09 装进音箱。** 问孩子的英文名（用了记忆后台的，要和家长页里的昵称一致）。先运行 `bash setup/09-install.sh --check-only`，再运行 `bash setup/09-install.sh --execute --child <名字> --child <名字>`。最后约 3 分钟在测空闲 CPU，请用户这段时间别对音箱说话。装好后请用户试：喊"豆包豆包"聊几句，说"再见"结束；再喊"小爱同学"，确认原来的小爱和米家控制都正常。
 
+**换成美式口音（可选）。** 默认是中文女声，说英文带中文口音。用户想要美式口音时，照 `docs/搭建指南.md` 的"换成美式口音"做：只改 `xiaoai-plus/config.ini.example` 里 `[realtime.o2]` 下面的 `voice`，`[realtime]` 下面那行不动。没装过的直接装；已经装好的要重新运行 09，**先问清上次用的 `--child`、`--memory-server` 等参数，原样带上**，并告诉用户：自己在音箱上改过的其他设置会被模板盖掉，旧配置有备份。
+
 **记忆后台和家长页（可选）。** 需要一台云服务器、一个域名和 HTTPS。不部署也能聊天，只是豆包不认人、不记得上次聊了什么。用户想做时再照 `server/README.md` 带，部署完用 `--memory-server` 和 `--device-secret-file` 重新运行 09。
 
 **10 卸载。** 运行 `bash setup/10-uninstall.sh --execute`：停掉豆包，重启后只剩原厂小爱，数据保留。

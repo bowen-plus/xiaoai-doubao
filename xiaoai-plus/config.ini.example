@@ -12,6 +12,8 @@ speaking_style = 语气自然、友好、简洁。
 [realtime.o2]
 # smart_turn 开时云端窗口只作兜底
 end_smooth_window_ms = 6000
+# 豆包的声音（protocol = o2 时用这一行）。默认是中文女声，说英文带中文口音。
+# 想要美式口音，换成 ICL_uranus_en_female_charlie_tob；其他可选的见 docs/搭建指南.md“换成美式口音”。
 voice = zh_female_vv_jupiter_bigtts
 
 [wakeup]
