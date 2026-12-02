@@ -23,6 +23,13 @@ struct RealtimePreset {
   bool enable_music{true};
 };
 
+struct BridgeConfig {
+  std::string host;
+  std::string port{"8765"};
+  std::string token;
+  std::string ca_file;
+};
+
 struct Realtime {
   std::string protocol{"v3"}; // Programmatic callers; device load() defaults to O2.
   int o2_end_smooth_window_ms{2500};
@@ -33,7 +40,10 @@ struct Realtime {
   std::string access_token;
   std::string secret_key;
   RealtimePreset preset;
+  std::string provider{"doubao"};
+  BridgeConfig bridge;
 
+  bool uses_openai_bridge() const { return provider == "openai_bridge"; }
   std::map<std::string, std::string> request_headers() const;
 };
 

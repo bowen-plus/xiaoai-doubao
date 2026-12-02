@@ -1,4 +1,6 @@
 [realtime]
+# 默认直接连接豆包。使用 Mac 上的 OpenAI 中转时改为 openai_bridge，并把下一项 protocol 改为 v3。
+provider = doubao
 # Switch to v3 and restart speaker to roll back without replacing the binary.
 protocol = o2
 api_key = your_api_key
@@ -8,6 +10,16 @@ voice = zh_female_vv_jupiter_bigtts
 bot_name = 豆包
 system_role = 你是豆包同学，是小爱音箱上的语音助手。
 speaking_style = 语气自然、友好、简洁。
+
+# OpenAI 模式的模型、声音、OpenAI API Key 和出站代理均在 Mac 端设置。
+# 若需要通用语音助手，可把上方 system_role 和下方 say_hello 一并改成自己的提示语。
+[realtime.openai_bridge]
+# 此处使用音箱可解析的 Mac 主机名或固定的局域网 IPv4 地址，与证书 SAN 相符。
+host =
+port = 8765
+# Mac 上生成的 64 位小写十六进制令牌，只用于音箱到 Mac 之间的连接。
+token =
+ca_file = /data/xiaoai-plus/assets/openai-bridge-ca.crt
 
 [realtime.o2]
 # smart_turn 开时云端窗口只作兜底

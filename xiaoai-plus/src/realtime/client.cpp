@@ -138,7 +138,7 @@ bool Client::StartSession(std::chrono::milliseconds timeout, const std::string& 
     ai_speaking_ = false;
     close_notified_ = false;
     user_turn_open_=false;user_turn_committed_=false;
-    output_format_.Reset();
+    output_format_.Reset(cfg_.realtime.uses_openai_bridge() ? audio::OutputFormat::Kind::kS16 : audio::OutputFormat::Kind::kUnknown);
     format_probe_blocks_ = 0;
     first_output_delta_logged_ = false;
     if (raw_dump_fd_ >= 0) { close(raw_dump_fd_); raw_dump_fd_ = -1; }
@@ -178,7 +178,9 @@ bool Client::StartSession(std::chrono::milliseconds timeout, const std::string& 
                         "Preserve the required identity question and continuation opening.";
       if(instructions_override.empty() && !cfg_.memory.enabled && cfg_.realtime.protocol=="o2")
         instructions = memory::PlaymateInstructions(cfg_.memory.child_names);
-      create = session_.Create(instructions, cfg_.realtime.preset.voice, cfg_.memory.enabled);
+      // The bridge selects its OpenAI voice on the Mac. The v3 envelope requires a voice field.
+      const auto voice = cfg_.realtime.uses_openai_bridge() ? "bridge" : cfg_.realtime.preset.voice;
+      create = session_.Create(instructions, voice, cfg_.memory.enabled);
     }
     sent = SendTextLocked(create);
   } catch (...) {
@@ -487,7 +489,7 @@ bool Client::OpenConnection(std::chrono::milliseconds timeout) {
   for (const auto& [name, value] : cfg_.realtime.request_headers()) headers[name] = value;
   ws->setExtraHeaders(headers);
   ix::SocketTLSOptions tls;
-  tls.caFile = cfg_.realtime.preset.ca_file;
+  tls.caFile = cfg_.realtime.uses_openai_bridge() ? cfg_.realtime.bridge.ca_file : cfg_.realtime.preset.ca_file;
   ws->setTLSOptions(tls);
   ws->setOnMessageCallback([this, socket_generation, envelope, identity_origin](const ix::WebSocketMessagePtr& msg) {
     FreshCallbackGuard callback_guard(fresh_transport_control_?this:nullptr);
@@ -956,7 +958,7 @@ void Client::HandleText(const std::string& text,const IdentitySessionOrigin& ori
       if (event.type == "response.created") {
         effects_allowed = !event.warning &&
             barge_.ResponseCreated(event.response_id) == BargeInController::Created::kAccepted;
-        if (effects_allowed) output_format_.Reset();
+        if (effects_allowed) output_format_.Reset(cfg_.realtime.uses_openai_bridge() ? audio::OutputFormat::Kind::kS16 : audio::OutputFormat::Kind::kUnknown);
       } else if (event.type.rfind("response.", 0) == 0) {
         effects_allowed = !event.warning && barge_.AcceptOutput(event.response_id);
         if (effects_allowed && event.type == "response.output_audio.delta")
@@ -1093,9 +1095,9 @@ void Client::HandleText(const std::string& text,const IdentitySessionOrigin& ori
     else kLog->info("response.done usage_present={} recognized_total=false", event.usage_present);
     for (const auto& [field, count] : event.usage_numbers)
       kLog->info("response.done usage_number {}={}", field, count);
-    if (event.estimated_yuan)
+    if (!cfg_.realtime.uses_openai_bridge() && event.estimated_yuan)
       kLog->info("response.done estimated_yuan={:.6f} price_basis=per_million_tokens", *event.estimated_yuan);
-    else if (event.estimated_min_yuan && event.estimated_max_yuan)
+    else if (!cfg_.realtime.uses_openai_bridge() && event.estimated_min_yuan && event.estimated_max_yuan)
       kLog->info("response.done estimated_yuan_range={:.6f}..{:.6f} breakdown_incomplete=true",
                  *event.estimated_min_yuan, *event.estimated_max_yuan);
     if (event.total_tokens) {

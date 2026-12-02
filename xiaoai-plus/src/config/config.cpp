@@ -180,14 +180,41 @@ void SetIfPresent(const std::unordered_map<std::string, std::string>& kv, const 
   }
 }
 
+void ValidateBridge(const Realtime& realtime) {
+  if (realtime.protocol != "v3")
+    throw std::runtime_error("openai_bridge requires realtime.protocol = v3");
+  const auto& bridge = realtime.bridge;
+  // The caller supplies a hostname or IPv4 address, not a URL or a proxy subscription.
+  if (bridge.host.empty() || bridge.host.size() > 253 ||
+      !std::isalnum(static_cast<unsigned char>(bridge.host.front())) ||
+      !std::isalnum(static_cast<unsigned char>(bridge.host.back())) ||
+      bridge.host.find("..") != std::string::npos ||
+      bridge.host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != std::string::npos)
+    throw std::runtime_error("invalid realtime.openai_bridge.host");
+  if (bridge.port.empty() || bridge.port.size() > 5 ||
+      bridge.port.find_first_not_of("0123456789") != std::string::npos)
+    throw std::runtime_error("invalid realtime.openai_bridge.port");
+  const int port = std::stoi(bridge.port);
+  if (port < 1 || port > 65535)
+    throw std::runtime_error("invalid realtime.openai_bridge.port");
+  if (bridge.token.size() != 64 || bridge.token.find_first_not_of("0123456789abcdef") != std::string::npos)
+    throw std::runtime_error("realtime.openai_bridge.token must be a 64-character lowercase hexadecimal secret");
+  if (bridge.ca_file.empty() || bridge.ca_file.front() != '/' ||
+      bridge.ca_file.find('\0') != std::string::npos ||
+      bridge.ca_file.find_first_of("\r\n") != std::string::npos)
+    throw std::runtime_error("realtime.openai_bridge.ca_file must be an absolute path to a trusted CA");
+}
+
 }  // namespace
 
 std::string Realtime::ws_url() const {
+  if (uses_openai_bridge()) return "wss://" + bridge.host + ":" + bridge.port + "/realtime";
   return protocol=="o2" && preset.ws_url=="wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue"
       ? "wss://openspeech.bytedance.com/api/v3/realtime/dialogue" : preset.ws_url;
 }
 
 std::map<std::string, std::string> Realtime::request_headers() const {
+  if (uses_openai_bridge()) return {{"Authorization", "Bearer " + bridge.token}};
   if(protocol=="o2")return {{"X-Api-Key",api_key},{"X-Api-Resource-Id","volc.speech.dialog"},
                             {"X-Api-App-Key","PlgvMymc7f3tQnJ6"}};
   return {{"X-Api-Key", api_key}};
@@ -270,6 +297,12 @@ void Config::validate(bool memory_only) const {
     throw std::runtime_error("invalid realtime.o2 window or voice");
   if(realtime.protocol=="o2" && conversation.ordinary_barge_in)
     throw std::runtime_error("O2 requires the existing half-duplex conversation path");
+  if (realtime.uses_openai_bridge()) {
+    ValidateBridge(realtime);
+    return;
+  }
+  if (realtime.provider != "doubao")
+    throw std::runtime_error("realtime.provider must be doubao or openai_bridge");
   if (realtime.preset.model != "1.2.6.1") {
     throw std::runtime_error("this build supports only Seeduplex 3.0 model 1.2.6.1");
   }
@@ -302,6 +335,8 @@ Config load(const std::string& path, bool memory_only) {
 
     if (auto it = sections.find("realtime"); it != sections.end()) {
       const auto& kv = it->second;
+      SetIfPresent(kv, "provider", &cfg.realtime.provider);
+      if (cfg.realtime.uses_openai_bridge()) cfg.realtime.protocol = "v3";
       SetIfPresent(kv, "protocol", &cfg.realtime.protocol);
       SetIfPresent(kv, "api_key", &cfg.realtime.api_key);
       SetIfPresent(kv, "app_id", &cfg.realtime.app_id);
@@ -312,6 +347,13 @@ Config load(const std::string& path, bool memory_only) {
       SetIfPresent(kv, "bot_name", &cfg.realtime.preset.bot_name);
       SetIfPresent(kv, "system_role", &cfg.realtime.preset.system_role);
       SetIfPresent(kv, "speaking_style", &cfg.realtime.preset.speaking_style);
+    }
+
+    if (auto it = sections.find("realtime.openai_bridge"); it != sections.end()) {
+      SetIfPresent(it->second, "host", &cfg.realtime.bridge.host);
+      SetIfPresent(it->second, "port", &cfg.realtime.bridge.port);
+      SetIfPresent(it->second, "token", &cfg.realtime.bridge.token);
+      SetIfPresent(it->second, "ca_file", &cfg.realtime.bridge.ca_file);
     }
 
     if (auto it = sections.find("realtime.o2"); it != sections.end()) {

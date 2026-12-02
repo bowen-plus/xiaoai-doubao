@@ -88,7 +88,7 @@ class OutputFormat {
   }
 
   Kind kind() const { return kind_; }
-  void Reset() { kind_ = Kind::kUnknown; }
+  void Reset(Kind kind = Kind::kUnknown) { kind_ = kind; }
 
  private:
   static float FloatAt(const std::vector<uint8_t>& raw, size_t i) {

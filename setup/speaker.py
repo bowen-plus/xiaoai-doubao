@@ -12,6 +12,7 @@ import re
 import shlex
 import shutil
 import socket
+import ssl
 import stat
 import subprocess
 import sys
@@ -27,6 +28,30 @@ MODEL_SHA = '68447f4fbc67e70eee3a93961f36e81e98f47aef73ce7e7ca00885c6cd3616a6'
 CA_URL = 'https://curl.se/ca/cacert-2026-11-05.pem'
 CA_SHA = '427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285'
 APP='/data/xiaoai-plus'
+BRIDGE_CA_PATH = APP + '/assets/openai-bridge-ca.crt'
+
+# Match the managed executable and the guardian's script argument. A stale PID
+# file may refer to an unrelated process after reboot.
+STOP_MANAGED_APP = r'''
+if [ -f guardian.pid ] && [ ! -L guardian.pid ]; then
+  pid=$(cat guardian.pid)
+  case "$pid" in ''|*[!0-9]*) exit 1 ;; esac
+  [ "$pid" -gt 1 ] || exit 1
+  if [ -r "/proc/$pid/cmdline" ]; then
+    if tr '\0' '\n' < "/proc/$pid/cmdline" | grep -Fxq "$PWD/boot.sh" ||
+       { [ "$(readlink "/proc/$pid/cwd")" = "$PWD" ] &&
+         tr '\0' '\n' < "/proc/$pid/cmdline" | grep -Fxq './boot.sh'; }; then
+      kill "$pid" 2>/dev/null || true
+    fi
+  fi
+fi
+for pid in $(pidof xiaoai_plus_speaker || true); do
+  case "$pid" in ''|*[!0-9]*) exit 1 ;; esac
+  if [ "$pid" -gt 1 ] && [ "$(readlink "/proc/$pid/exe")" = "$PWD/xiaoai_plus_speaker" ]; then
+    kill "$pid" 2>/dev/null || true
+  fi
+done
+'''
 
 def run(cmd, data=None, timeout=30):
     p=subprocess.run(list(map(str,cmd)),input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=timeout)
@@ -74,6 +99,108 @@ def precheck(a, size):
     df=ssh(a,"df -Pk /data | tail -1").split()
     if int(df[3])*1024<=size*2: raise RuntimeError('/data剩余空间必须大于安装包两倍')
     return text
+
+def bridge_payload(a):
+    """Validate an application-only update locally before contacting the speaker."""
+    if not (a.openai_bridge_config and a.bridge_ca and a.package and a.package_sha):
+        raise RuntimeError('OpenAI模式需要 --openai-bridge-config、--bridge-ca、--package 和 --package-sha')
+    if a.memory_server or a.device_secret_file or a.child:
+        raise RuntimeError('OpenAI模式从完整INI读取设置，请勿另传记忆或孩子参数')
+    if not re.fullmatch('[0-9a-fA-F]{64}', a.package_sha) or sha(a.package) != a.package_sha.lower():
+        raise RuntimeError('自编译安装包的SHA-256不匹配')
+    info = a.openai_bridge_config.lstat()
+    if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 65536:
+        raise RuntimeError('音箱INI须为0600的普通文件，最多64 KiB')
+    ini = a.openai_bridge_config.read_bytes()
+    cfg = configparser.ConfigParser(interpolation=None)
+    cfg.read_string(ini.decode('utf-8'))
+    if (cfg.get('realtime', 'provider', fallback='') != 'openai_bridge' or
+            cfg.get('realtime', 'protocol', fallback='v3') != 'v3' or
+            cfg.get('realtime', 'api_key', fallback='') or
+            cfg.get('realtime.openai_bridge', 'ca_file', fallback='') != BRIDGE_CA_PATH or
+            not re.fullmatch('[a-f0-9]{64}', cfg.get('realtime.openai_bridge', 'token', fallback=''))):
+        raise RuntimeError('请使用prepare.py生成的OpenAI音箱INI，API Key只放在Mac')
+    cert = a.bridge_ca.read_bytes()
+    if len(cert) > 65536 or not re.fullmatch(
+            rb'\s*-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*', cert):
+        raise RuntimeError('请提供单张PEM格式的公开CA证书')
+    ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=cert.decode('ascii'))
+    with tarfile.open(a.package) as archive:
+        name = 'oh2p/xiaoai_plus_speaker'
+        members = [item for item in archive.getmembers() if item.name == name]
+        if len(members) != 1 or not members[0].isfile() or not 0 < members[0].size <= 96 * 1024 * 1024:
+            raise RuntimeError('自编译包缺少音箱程序或格式错误')
+        binary = archive.extractfile(members[0]).read()
+    if b'invalid realtime.openai_bridge.host' not in binary:
+        raise RuntimeError('安装包中的音箱程序不含OpenAI中转支持，请从本分支重新编译')
+    return {'xiaoai_plus_speaker': binary, 'config.ini': ini, 'openai-bridge-ca.crt': cert}
+
+def update_bridge_application(a, files):
+    status = precheck(a, len(files['xiaoai_plus_speaker']))
+    if 'EXISTING_INSTALL' not in status.splitlines():
+        raise RuntimeError('OpenAI更新仅适用于已安装原项目的音箱')
+    print(status)
+    ssh(a, 'cd ' + APP + ' && test -x xiaoai_plus_speaker && test -f boot.sh && test -d assets && test -f config.ini')
+    if a.check_only:
+        return
+    stage = ssh(a, 'umask 077; mktemp -d ' + APP + '/bridge-update-XXXXXX').strip()
+    if not re.fullmatch(re.escape(APP) + '/bridge-update-[A-Za-z0-9]+', stage):
+        raise RuntimeError('不能创建音箱应用更新目录')
+    # Write and validate all new files before replacing any installed file. Keep an
+    # application-only rollback directory containing the old binary, INI and CA.
+    lock = APP + '/.bridge-update-lock'
+    try:
+        for name, data in files.items():
+            mode = '700' if name == 'xiaoai_plus_speaker' else '600'
+            target = stage + '/' + name
+            ssh(a, 'set -eu; umask 077; cat > ' + target + '; chmod ' + mode + ' ' + target, data, timeout=90)
+        if not a.skip_arm_checks:
+            ssh(a, 'cd ' + stage + ' && ./xiaoai_plus_speaker --check-config -c config.ini >/dev/null')
+        ssh(a, 'umask 077; mkdir ' + lock)
+    except Exception:
+        ssh(a, 'rm -f ' + ' '.join(stage + '/' + name for name in files) + ' && rmdir ' + stage)
+        raise
+    switch = r'''
+set -eu
+umask 077
+cd "$1"
+stage=$2
+mkdir "$stage/previous"
+cp -p xiaoai_plus_speaker config.ini "$stage/previous/"
+if [ -f assets/openai-bridge-ca.crt ]; then cp -p assets/openai-bridge-ca.crt "$stage/previous/"; fi
+touch "$stage/previous/complete"
+$STOP_APP
+mv "$stage/openai-bridge-ca.crt" assets/openai-bridge-ca.crt
+mv "$stage/xiaoai_plus_speaker" xiaoai_plus_speaker
+mv "$stage/config.ini" config.ini
+'''
+    try:
+        print('旧版应用备份：' + stage + '/previous')
+        ssh(a, 'sh -c ' + shlex.quote(switch.replace('$STOP_APP', STOP_MANAGED_APP)) + ' sh ' + APP + ' ' + stage)
+        if not a.skip_arm_checks:
+            offset = int(ssh(a, 'wc -c < ' + APP + '/xiaoai_plus.log 2>/dev/null || echo 0').strip())
+            ssh(a, '/bin/sh ' + APP + '/boot.sh </dev/null >/dev/null', timeout=90)
+            wait_ready(a, offset)
+    except Exception:
+        restore = r'''
+set -eu
+cd "$1"
+backup=$2/previous
+test -f "$backup/complete" || exit 0
+$STOP_APP
+cp -p "$backup/xiaoai_plus_speaker" "$backup/config.ini" .
+if [ -f "$backup/openai-bridge-ca.crt" ]; then
+  cp -p "$backup/openai-bridge-ca.crt" assets/
+else
+  rm -f assets/openai-bridge-ca.crt
+fi
+if [ "$3" = restart ]; then /bin/sh "$PWD/boot.sh" </dev/null >/dev/null; fi
+'''
+        restart = 'simulate' if a.skip_arm_checks else 'restart'
+        ssh(a, 'sh -c ' + shlex.quote(restore.replace('$STOP_APP', STOP_MANAGED_APP)) + ' sh ' + APP + ' ' + stage + ' ' + restart, timeout=90)
+        raise
+    finally:
+        ssh(a, 'rmdir ' + lock)
 
 def config(a):
     key=LOCAL/'volc_key'
@@ -183,6 +310,9 @@ def entry():
     p.add_argument('--known-hosts',type=Path,default=LOCAL/'known_hosts')
     p.add_argument('--package',type=Path,help='本地v0.1.0安装包')
     p.add_argument('--package-sha',help='自己编译的安装包的SHA-256；配合 --package 使用，不填则按发布包校验')
+    if step == 9:
+        p.add_argument('--openai-bridge-config',type=Path,help='prepare.py生成的完整私有INI；更新已安装的音箱应用')
+        p.add_argument('--bridge-ca',type=Path,help='Mac中转的公开CA证书；与自编译安装包和INI配套使用')
     p.add_argument('--child',action='append',help='孩子名字，可重复 --child Amy --child Ben')
     p.add_argument('--memory-server',help='可选记忆后台URL')
     p.add_argument('--device-secret-file',type=Path,help='可选记忆后台设备密钥文件(0600)')
@@ -190,7 +320,19 @@ def entry():
     p.add_argument('--execute',action='store_true',help='允许安装或卸载；默认仅打印命令')
     p.add_argument('--skip-arm-checks',action='store_true',help='仅本地Docker模拟：跳过ARM执行、进程/日志/CPU和重启验收')
     a=p.parse_args()
+    bridge_mode = step == 9 and (a.openai_bridge_config or a.bridge_ca)
+    payload = None
+    if bridge_mode:
+        try:
+            payload = bridge_payload(a)
+        except Exception as e:
+            reason = str(e) if isinstance(e, RuntimeError) else type(e).__name__
+            print('STOP: ' + reason + '\nNEXT: 检查本地安装包、INI和公开CA')
+            sys.exit(1)
     if step!=8 and not a.execute and not a.check_only:
+        if bridge_mode:
+            print('OK: 本地OpenAI应用更新包、INI和CA校验通过，未连接音箱')
+            return
         print('ssh: '+('备份/data/xiaoai-plus；拷贝程序和配置；--check-config；启动boot.sh' if step==9 else 'kill豆包；mv boot.sh；reboot'))
         print('OK: dry run; no SSH commands\nNEXT: 核对参数后添加 --execute');return
     try:
@@ -198,6 +340,7 @@ def entry():
             saved=json.loads((LOCAL/'speaker.json').read_text());a.host=saved['host'];a.port=saved['port']
         if not a.check_only:LOCAL.mkdir(mode=0o700,exist_ok=True)
         if step==8:discovery(a)
+        elif bridge_mode:update_bridge_application(a, payload)
         elif step==9:install(a)
         else:uninstall(a)
         print('OK: '+('装前检查完成' if a.check_only else str(step)+' complete'))
