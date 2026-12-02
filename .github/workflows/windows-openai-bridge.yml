@@ -1,0 +1,36 @@
+name: Windows voice bridge
+
+on:
+  push:
+    branches: [openai-realtime-windows, main]
+    paths:
+      - 'openai-bridge/**'
+      - 'xiaoai-plus/config.ini.example'
+      - '.github/workflows/windows-openai-bridge.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: powershell
+        working-directory: 'speaker project'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: 'speaker project'
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Exercise the Windows launcher with simulated audio and API
+        run: |
+          if ($PSVersionTable.PSVersion.Major -ne 5) { throw "Expected Windows PowerShell 5.1" }
+          .\openai-bridge\Start-Windows.cmd -Mode Test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
