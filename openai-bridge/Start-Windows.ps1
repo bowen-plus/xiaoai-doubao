@@ -1,5 +1,5 @@
 param(
-    [ValidateSet("Menu", "Check", "Voice", "Bridge", "Test")]
+    [ValidateSet("Menu", "Check", "Voice", "Bridge", "Child", "Local", "Test")]
     [string]$Mode = "Menu"
 )
 
@@ -48,24 +48,18 @@ function Find-Interpreter {
 }
 
 try {
-    if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
+    $prefix = @()
+    if (-not (Test-Interpreter $python @())) {
         $base = Find-Interpreter
         if (-not $base) {
             Write-Host "Install Python 3.13 (Windows 64-bit installer), then reopen this launcher."
             Write-Host "https://www.python.org/downloads/windows/"
             exit 1
         }
-        Write-Host "Creating the local Python environment..."
-        $baseExe = $base.Path
+        $python = $base.Path
         $prefix = $base.Prefix
-        & $baseExe @prefix -m venv $venv
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
-    if (-not (Test-Interpreter $python @())) {
-        Write-Host "The local .venv cannot start. Rename the .venv folder beside this launcher and reopen it."
-        exit 1
-    }
-    & $python -X utf8 (Join-Path $PSScriptRoot "windows_start.py") $Mode
+    & $python @prefix -X utf8 (Join-Path $PSScriptRoot "windows_start.py") $Mode
     exit $LASTEXITCODE
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)

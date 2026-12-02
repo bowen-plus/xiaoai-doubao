@@ -16,6 +16,7 @@ from websockets.http11 import Request, Response
 
 from bridge import OpenAIWebSocket, Upstream, authorize, diagnostic, main, relay_session, upstream_proxy
 from speaker_protocol import PCM16Upsampler, decode_audio
+from tutor import resolve_tutor
 
 
 TOKEN = "ba" * 32
@@ -197,6 +198,99 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CheckUpstreamTests(unittest.IsolatedAsyncioTestCase):
+    async def test_speaker_tutor_two_turns_then_close_without_transcription(self):
+        device, cloud = Socket(), Socket()
+        with patch.dict(os.environ, {"XIAOAI_CHILD_ZDR_CONFIRMED": "1"}, clear=True):
+            tutor = resolve_tutor("child_tutor")
+        task = asyncio.create_task(relay_session(device, cloud, tutor=tutor))
+        try:
+            device.emit("session.create", session={})
+            cloud.emit("session.created", session={"id": "after-local-wake"})
+            self.assertEqual((await cloud.read())["type"], "session.update")
+            cloud.emit("session.updated")
+            self.assertEqual((await device.read())["type"], "session.created")
+
+            for index in (1, 2):
+                microphone = struct.pack("<320h", *([index] * 320))
+                device.emit("input_audio_unmute.commit")
+                device.emit("input_audio_buffer.append", audio=base64.b64encode(microphone).decode())
+                pcm = decode_audio((await cloud.read())["audio"])
+                # All but the interpolation boundary belong to the new turn.
+                self.assertEqual(pcm[4:], struct.pack("<478h", *([index] * 478)))
+                question, reply = f"question-{index}", f"reply-{index}"
+                cloud.emit("input_audio_buffer.speech_started", item_id=question)
+                self.assertEqual((await device.read())["type"], "conversation.item.input_audio_transcription.started")
+                cloud.emit("input_audio_buffer.speech_stopped", item_id=question)
+                end = await device.read()
+                self.assertEqual(end, {"type": "conversation.item.input_audio_transcription.ended_empty",
+                                       "item_id": question, "question_id": question})
+                cloud.emit("input_audio_buffer.committed", item_id=question)
+                cloud.emit("response.created", response={"id": reply})
+                self.assertEqual((await device.read())["question_id"], question)
+                cloud.emit("response.output_audio.delta", response_id=reply, delta="AAA=")
+                self.assertEqual((await device.read())["delta"], "AAA=")
+                device.emit("input_audio_mute.commit")
+                device.emit("input_audio_buffer.append", audio=base64.b64encode(bytes(640)).decode())
+                cloud.emit("response.output_audio.done", response_id=reply)
+                cloud.emit("response.done", response={"id": reply, "status": "completed", "usage": {"total_tokens": 5}})
+                self.assertEqual((await device.read())["type"], "response.output_audio.done")
+                self.assertEqual((await device.read())["type"], "response.done")
+
+            # The native gate sends the same close for a local exit keyword and idle timeout.
+            device.emit("session.close")
+            device.emit("input_audio_buffer.append", audio=base64.b64encode(bytes(640)).decode())
+            self.assertEqual((await device.read())["type"], "session.closed")
+            await asyncio.wait_for(task, 2)
+            self.assertTrue(cloud.outbox.empty())
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    async def test_child_speaker_requires_approval_before_network(self):
+        with (patch.dict(os.environ, {"XIAOAI_TUTOR_PROFILE": "child_tutor"}, clear=True),
+              patch("bridge.serve") as listen, patch("bridge.OpenAIWebSocket") as connect,
+              self.assertRaisesRegex(SystemExit, "ZDR")):
+            await main()
+        listen.assert_not_called()
+        connect.assert_not_called()
+        with (patch.dict(os.environ, {}, clear=True), patch("bridge.sys.platform", "win32"),
+              self.assertRaisesRegex(SystemExit, "Windows")):
+            await main()
+
+    async def test_tutor_uses_own_prompt_and_greeting_and_only_returns_audio(self):
+        device, cloud = Socket(), Socket()
+        with patch.dict(os.environ, {"XIAOAI_CHILD_ZDR_CONFIRMED": "1"}, clear=True):
+            tutor = resolve_tutor("child_tutor")
+        task = asyncio.create_task(relay_session(device, cloud, tutor=tutor))
+        try:
+            device.emit("session.create", session={"instructions": "private household history"})
+            cloud.emit("session.created", session={"id": "test"})
+            session = (await cloud.read())["session"]
+            self.assertEqual(session["instructions"], tutor.instructions)
+            self.assertNotIn("transcription", session["audio"]["input"])
+            cloud.emit("session.updated", session={"id": "test"})
+            self.assertEqual((await device.read())["type"], "session.created")
+            device.emit("speech_text_buffer.commit", text="private name")
+            response = (await cloud.read())["response"]["instructions"]
+            self.assertIn(tutor.welcome, response)
+            self.assertNotIn("private name", response)
+            cloud.emit("response.created", response={"id": "reply"})
+            self.assertEqual((await device.read())["type"], "response.created")
+            cloud.emit("conversation.item.input_audio_transcription.completed", transcript="private")
+            cloud.emit("response.output_audio_transcript.done", response_id="reply", transcript="private")
+            cloud.emit("response.output_audio.delta", response_id="reply", delta="AAA=")
+            self.assertEqual((await device.read())["type"], "response.output_audio.delta")
+            cloud.emit("response.done", response={"id": "reply", "status": "completed", "usage": {"total_tokens": 2}})
+            self.assertEqual((await device.read())["type"], "response.done")
+            device.emit("session.close")
+            self.assertEqual((await device.read())["type"], "session.closed")
+            await asyncio.wait_for(task, 2)
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
     async def test_check_uses_configured_proxy_without_sending_audio(self):
         cloud = Socket()
         cloud.emit("session.created", session={"id": "probe"})

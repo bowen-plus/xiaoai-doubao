@@ -1,13 +1,24 @@
-# 在 Windows 10 上使用 OpenAI 语音
+# Windows 10 家庭学习助手
 
-你可以先在电脑上直接对话。有兼容的小爱音箱后，同一台电脑也能负责把音箱的声音传给 OpenAI，再把回答送回音箱。
+**家庭里的用法**是让 Windows 10 电脑在后台保持中转运行，孩子对着小爱音箱喊 **“你好里奥”**。音箱在本地识别唤醒词，随后通过家庭 Wi-Fi 把声音发给电脑，由电脑建立 OpenAI 实时家教会话。回答从音箱播出，多轮对话期间无需重复喊唤醒词，也不需要按电脑键盘。等回答播完后说“再见”，或保持安静直到空闲计时结束，音箱回到等待唤醒。电脑可以关闭 ChatGPT 网页，但要保持开机、唤醒且中转窗口运行。
+
+首版按原项目的**小米智能音箱 Pro（OH2P），固件 1.62.2**开发。拿到音箱后先在米家核对型号和固件。音箱尚未到手时，可以用家长的语音模拟一轮试教，或直接让孩子用数字键做本机练习。
 
 ## 第一次打开
 
-1. 下载并**全部解压** Windows 版本。打开 `openai-bridge` 文件夹，双击 **Start-Windows.cmd**。[下载 Windows 版 ZIP](https://github.com/bowen-plus/xiaoai-doubao/archive/refs/heads/openai-realtime-windows.zip)
-2. 首次需要 **Python 3.10 或更高版本**。如果启动器提示找不到 Python，普通 64 位 Intel 或 AMD 电脑可安装官方 Python 3.13 的 **Windows installer (64-bit)**，然后重新双击启动器。首次安装项目组件需要联网。[Python 官方下载](https://www.python.org/downloads/windows/)
-3. 选 **1** 检查 API，按提示在本机输入 OpenAI Platform 项目密钥。窗口会隐藏输入。看到 **OpenAI Realtime OK** 表示该密钥和网络在此刻能建立实时语音会话。自检不打开麦克风，也不要求模型生成回答。
-4. 选 **2** 直接对话。第一次按回车开始说话，第二次按回车发送；回答播完后可以接着问。例如，先说「我们用英语聊聊我的工作」，然后说「把你刚才的问题说慢一点」。在等待或录音时按 **Q** 退出。实际对话按 API 用量计费。
+下载 Windows x64 便携包后**全部解压**，双击最外层的 **Start-Windows.cmd**。便携包包含 Python 和语音组件，无需另装 Python。也可以下载源码，打开 `openai-bridge` 文件夹里的同名启动器。源码版需要本机有 Python 3.10 或以上版本，首次获取云端语音所需组件时需要联网。[便携包构建与下载](https://github.com/bowen-plus/xiaoai-doubao/actions/workflows/windows-openai-bridge.yml?query=branch%3Aopenai-realtime-windows) · [源码 ZIP](https://github.com/bowen-plus/xiaoai-doubao/archive/refs/heads/openai-realtime-windows.zip)
+
+| 想做什么 | 选择 |
+| --- | --- |
+| 让孩子今天就开始练 | **6 · 本机离线练习**。选英语、数学或阅读，用数字键选答案。答错会得到提示。电脑只保存各类题目的练习进度，不开启麦克风，也不需要 API Key |
+| 看现有网络能否用 OpenAI | **1 · 检查 API**。在本机窗口输入项目 Key；看到 `OpenAI Realtime OK` 表示能建立会话。自检不采集或生成语音 |
+| 由家长演示云端家教 | **2 · 家长试教**。家长可以说「请用三块积木教加法，一次问一个问题」。孩子先听，麦克风关闭后再和家长练习，不提供孩子的真实语音或个人信息 |
+| 孩子直接和云端家教说话 | **5 · 儿童直接对话**。家长先核对下述数据设置，再陪孩子使用。英语、数学、阅读均可在本次对话中按表现调整难度 |
+| **喊“你好里奥”开始上课** | **3 · 家庭中转**。电脑保留此窗口，已安装配套应用和本次配对文件的音箱负责收音与播音，详见下文 |
+
+在电脑云端语音模式，按回车开始说，第二次按回车发送，听完再继续。在等待或录音时按 **Q** 退出。打开 ChatGPT 网页并非前提，实际语音用量走 API 项目的账单。
+
+**关于孩子的语音。** 孩子直接对话时，声音会发往 OpenAI。官方指引要求，在使用 API 处理 13 岁以下儿童个人数据前，先实施零数据保留（ZDR）。ZDR 需要 OpenAI 事先批准，并在所用组织或项目上启用。启动菜单里的家长确认只记录本次使用选择，无法开通或核验服务端的数据设置。尚未确认时，孩子可直接用第 6 项；第 2 项只由家长使用麦克风。[未成年人 API 指引](https://developers.openai.com/api/docs/guides/safety-checks/under-18-api-guidance) · [API 数据控制](https://developers.openai.com/api/docs/guides/your-data)
 
 如果电脑有多支麦克风、USB 耳机或蓝牙音箱，先在 Windows「设置 → 系统 → 声音」选好默认输入和输出。麦克风无法打开时，检查「设置 → 隐私 → 麦克风 → 允许桌面应用访问麦克风」。[微软麦克风权限说明](https://support.microsoft.com/en-us/windows/turn-on-app-permissions-for-your-microphone-in-windows-94991183-f69d-b4cf-4679-c98ca45f577a)
 
@@ -17,7 +28,7 @@
 
 | 自检结果 | 下一步 |
 | --- | --- |
-| `OpenAI Realtime OK` | 保持现有网络，选 2 对话 |
+| `OpenAI Realtime OK` | 保持现有网络，选 2 由家长试教 |
 | 连接超时，但浏览器能聊天 | 如果代理只供浏览器插件使用，或系统依赖 PAC 自动脚本，选菜单 4，再选 3，填入 Clash 设置里显示的 HTTP 或混合端口数字。程序会自动组成 `http://127.0.0.1:端口`，订阅链接留在 Clash 里 |
 | OpenAI 返回 401 | 核对本机输入的 API 项目密钥 |
 | OpenAI 返回 403 | 核对 API 项目权限、模型访问和实际使用地区 |
@@ -27,7 +38,7 @@
 
 ## 将已经配置的小爱音箱接入这台电脑
 
-选 **3** 启动小爱音箱中转。首次按提示选择或填写 **Windows 电脑的家庭局域网 IPv4 地址**，例如 `192.168.1.20`。Windows 网络设置或 `ipconfig` 可查看实际地址。默认配对目录是 `%LOCALAPPDATA%\XiaoAI-OpenAI\pairing`。音箱应用只需要其中的 `config.ini` 和 `openai-bridge-ca.crt`，API Key、TLS 私钥和 Clash 订阅留在电脑上。已有本分支对应应用的音箱可使用新的配对配置连接 Windows 主机。
+选 **3** 启动小爱音箱中转，再选择家长示范或儿童直接对话。首次按提示填写 **Windows 电脑的家庭局域网 IPv4 地址**，例如 `192.168.1.20`。Windows 网络设置或 `ipconfig` 可查看实际地址。家长示范使用 `%LOCALAPPDATA%\XiaoAI-OpenAI\pairing-parent-demo-liao`，儿童模式使用单独的 `pairing-child-tutor-liao` 目录。请以启动器显示的实际路径为准。家庭家教配置关闭家庭记忆、身份登记及原始音频调试保存。音箱端要安装配套的应用及唤醒词文件，并使用对应目录里的 `config.ini` 和 `openai-bridge-ca.crt`。API Key、TLS 私钥和 Clash 订阅留在电脑上。
 
 音箱和电脑需要在可互访的家庭网络内。若 Windows 防火墙提示 Python 接收入站连接，仅允许家庭使用的「专用网络」。中转监听电脑的 TCP 8765 端口。使用音箱时让电脑保持唤醒，中转窗口保持运行。电脑到 OpenAI 使用本机网络，Clash 可以保持关闭「允许局域网连接」。
 
@@ -46,10 +57,10 @@ make -C xiaoai-plus/toolchain compile
 test -s xiaoai-plus/build-armv7/xiaoai_plus_speaker && bash xiaoai-plus/toolchain/package-release.sh
 ```
 
-在 WSL 中把配对所需的两个文件复制到 Linux 私有目录。先把第一行替换为菜单 3 显示的实际 Windows 配对目录；若重新配对，请重新复制。
+在 WSL 中把配对所需的两个文件复制到 Linux 私有目录。先把第一行替换为菜单 3 显示的实际 Windows 配对目录（以下为儿童模式示例）；重新配对后要重新复制。
 
 ```bash
-pairing=$(wslpath 'C:\Users\你的用户名\AppData\Local\XiaoAI-OpenAI\pairing')
+pairing=$(wslpath 'C:\Users\你的用户名\AppData\Local\XiaoAI-OpenAI\pairing-child-tutor-liao')
 pairdir="$HOME/.config/xiaoai-bridge-update"
 install -d -m 700 "$pairdir"
 install -m 600 "$pairing/config.ini" "$pairing/openai-bridge-ca.crt" "$pairdir/"
@@ -67,4 +78,4 @@ args=(--host "$speaker_ip" --key "$HOME/.ssh/xiaoai_doubao_rsa" --known-hosts "$
 bash setup/09-install.sh "${args[@]}" --check-only
 ```
 
-上述命令对音箱做只读检查。确认结果后，手动把最后的 `--check-only` 改成 `--execute` 才会更新应用。保持 Windows 上的菜单 3 运行，再用原来的「豆包豆包」唤醒词试两轮对话。若准备给儿童使用，请先阅读 OpenAI 的未成年人数据要求，特别是处理 13 岁以下儿童个人数据前的零数据保留要求。[OpenAI 未成年人 API 指引](https://developers.openai.com/api/docs/guides/safety-checks/under-18-api-guidance)
+上述命令对音箱做只读检查。确认结果后，手动把最后的 `--check-only` 改成 `--execute` 才会更新应用。第一次由家长选择示范模式，在孩子不靠近麦克风时试音：喊 **“你好里奥”**，等唤醒反馈，再说“请给我出一道加法题”，接着回答它的问题。等它说完，再说“再见”；重新喊唤醒词可以开始新的会话。真实音箱的唤醒距离、孩子轻声或带口音时的命中率，需要在家庭环境中试听。

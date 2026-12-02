@@ -11,11 +11,45 @@ import subprocess
 import tempfile
 
 
-def default_directory():
+FAMILY_KEYWORDS_FILE = "/data/xiaoai-plus/keywords/keywords_nihao_liao.txt"
+CHILD_GREETING = "Hi! I'm your AI English helper. Let's play!"
+TUTOR_SETTINGS = {
+    "realtime": {"provider": "openai_bridge", "protocol": "v3"},
+    "wakeup": {"say_hello": CHILD_GREETING, "spoken_cues": "off", "keywords_file": FAMILY_KEYWORDS_FILE},
+    "memory": {"enabled": "off", "identity_text_log": "off", "child_names": "", "identity_question": ""},
+    "audio": {"dump_output_audio_raw": "0"},
+    "conversation": {"ordinary_barge_in": "off"},
+}
+
+
+def require_tutor_config(config, profile):
+    if profile not in ("child_tutor", "parent_demo"):
+        raise ValueError("Unknown tutor pairing profile.")
+    rebuild = ("请在 Windows 启动器中为该模式生成新的「你好里奥」配对，"
+               "并将对应的配置、CA 和关键词文件更新到音箱。原配对目录可以保留。")
+    if config.defaults() or config.get("realtime.openai_bridge", "profile", fallback=None) != profile:
+        raise ValueError("音箱配对与当前陪练模式不兼容。" + rebuild)
+    for section, pairs in TUTOR_SETTINGS.items():
+        for key, value in pairs.items():
+            if config.get(section, key, fallback=None) != value:
+                raise ValueError(f"陪练音箱配置不兼容（{section}.{key}）。" + rebuild)
+    for key in ("server", "server_url", "device_id", "device_secret", "device_secret_file"):
+        if config.get("memory", key, fallback=""):
+            raise ValueError(f"陪练配置不应包含家庭记忆设置（memory.{key}）。" + rebuild)
+
+
+def require_child_config(config):
+    require_tutor_config(config, "child_tutor")
+
+
+def default_directory(child_tutor=False, parent_demo=False):
+    # New household profiles are written beside pre-wake-word pairings, so a
+    # roll-forward cannot overwrite a working set of certificates or settings.
+    suffix = "-child-tutor-liao" if child_tutor else "-parent-demo-liao" if parent_demo else ""
     if os.name == "nt":
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-        return base / "XiaoAI-OpenAI" / "pairing"
-    return Path.home() / ".config" / "xiaoai-openai"
+        return base / "XiaoAI-OpenAI" / ("pairing" + suffix)
+    return Path.home() / ".config" / ("xiaoai-openai" + suffix)
 
 
 def create_private_directory(target):
@@ -124,11 +158,18 @@ def create_windows_certificates(directory, address):
         pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
 
 
-def make_files(directory, address, template):
+def make_files(directory, address, template, tutor_profile=None):
     config = configparser.ConfigParser(interpolation=None, strict=False,
                                        inline_comment_prefixes=("#", ";"))
     with template.open(encoding="utf-8-sig") as source:
         config.read_file(source)
+    if tutor_profile:
+        # The native INI reader does not inherit [DEFAULT]. Do not carry its
+        # arbitrary legacy values, which can contain a family alias or token.
+        config.defaults().clear()
+    for section in ("realtime", "wakeup"):
+        if not config.has_section(section):
+            config.add_section(section)
     token = secrets.token_hex(32)
     for name in ("api_key", "app_id", "access_token", "secret_key"):
         config.remove_option("realtime", name)
@@ -142,6 +183,19 @@ def make_files(directory, address, template):
         "ca_file": "/data/xiaoai-plus/assets/openai-bridge-ca.crt",
     }
     config["wakeup"]["say_hello"] = "你好，我是 AI 语音助手。"
+    if tutor_profile:
+        # A base profile can include a real household roster, URL, device
+        # credentials and a custom question. Discard this section altogether.
+        config.remove_section("memory")
+        for section, values in TUTOR_SETTINGS.items():
+            if not config.has_section(section):
+                config.add_section(section)
+            config[section].update(values)
+        config["realtime"]["bot_name"] = "AI English helper"
+        config["realtime"]["system_role"] = "You are an AI English helper for a young learner. Never ask for personal details."
+        config["realtime"]["speaking_style"] = "Use short, friendly sentences and wait for the learner."
+        config["realtime.openai_bridge"]["profile"] = tutor_profile
+        require_tutor_config(config, tutor_profile)
     with (directory / "config.ini").open("w", encoding="utf-8", newline="\n") as output:
         config.write(output)
     (directory / "bridge.token").write_text(token + "\n", encoding="ascii")
@@ -192,8 +246,13 @@ subjectAltName = IP:{address},DNS:{address}
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("computer_ip", type=ipaddress.IPv4Address, help="computer's Wi-Fi or Ethernet IPv4")
-    parser.add_argument("--out", type=Path, default=default_directory(),
+    parser.add_argument("--out", type=Path,
                         help="new private output directory")
+    profiles = parser.add_mutually_exclusive_group()
+    profiles.add_argument("--child-tutor", action="store_true",
+                          help="create a child English tutor pairing with the household wake phrase")
+    profiles.add_argument("--parent-demo", action="store_true",
+                          help="create a separate adult-only demonstration pairing with the same wake phrase")
     parser.add_argument("--base-config", type=Path,
                         default=Path(__file__).resolve().parents[1] / "xiaoai-plus/config.ini.example",
                         help="optional existing device config to preserve audio and wake settings")
@@ -202,14 +261,16 @@ def main():
     if not any(args.computer_ip in network for network in local_nets):
         parser.error("choose this computer's private LAN IPv4 address")
     os.umask(0o077)
-    target = args.out.expanduser().resolve()
+    tutor_profile = "child_tutor" if args.child_tutor else "parent_demo" if args.parent_demo else None
+    target = (args.out or default_directory(child_tutor=args.child_tutor,
+                                             parent_demo=args.parent_demo)).expanduser().resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
         create_private_directory(target)
     except FileExistsError:
         parser.error("output directory already exists; choose a new --out to create a separate identity")
     try:
-        make_files(target, args.computer_ip, args.base_config)
+        make_files(target, args.computer_ip, args.base_config, tutor_profile=tutor_profile)
     except Exception:
         # This invocation created the directory. Clean only its known outputs.
         for name in ("config.ini", "bridge.token", "bridge.crt", "bridge.key", "openai-bridge-ca.crt"):

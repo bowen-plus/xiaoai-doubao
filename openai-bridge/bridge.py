@@ -20,6 +20,7 @@ from websockets.exceptions import ConnectionClosed, InvalidProxy, InvalidProxySt
 from websockets.uri import get_proxy, parse_uri
 
 from speaker_protocol import PCM16Upsampler, decode_audio
+from tutor import TutorAccessError, resolve_tutor
 
 LOG = logging.getLogger("xiaoai.bridge")
 ASR = "conversation.item.input_audio_transcription."
@@ -115,17 +116,17 @@ def authorize(connection, request, token):
     return None
 
 
-def session_update(create, voice, silence_ms):
+def session_update(create, voice, silence_ms, tutor=None):
     if create["type"] != "session.create":
         raise ValueError("expected session.create")
-    instructions = create.get("session", {}).get("instructions")
+    # A previously configured speaker can send a household roster or memory.
+    instructions = tutor.instructions if tutor else create.get("session", {}).get("instructions")
     if not isinstance(instructions, str) or len(instructions) > 60000:
         raise ValueError("invalid session instructions")
     pcm = {"type": "audio/pcm", "rate": 24000}
     audio = {
         "input": {
             "format": pcm,
-            "transcription": {"model": "gpt-transcribe"},
             "turn_detection": {
                 "type": "server_vad",
                 "silence_duration_ms": silence_ms,
@@ -136,6 +137,8 @@ def session_update(create, voice, silence_ms):
         },
         "output": {"format": pcm, "voice": voice},
     }
+    if tutor is None:
+        audio["input"]["transcription"] = {"model": "gpt-transcribe"}
     return {"type": "session.update", "session": {
         "type": "realtime", "instructions": instructions,
         "audio": audio, "output_modalities": ["audio"],
@@ -143,11 +146,12 @@ def session_update(create, voice, silence_ms):
 
 
 class Session:
-    def __init__(self, speaker, upstream, silence_ms):
+    def __init__(self, speaker, upstream, silence_ms, tutor=None):
         self.speaker = speaker
         self.upstream = upstream
         self.resampler = PCM16Upsampler()
         self.silence_ms = silence_ms
+        self.tutor = tutor
         self.buffered = False
         self.muted = False
         self.last_question = None
@@ -208,7 +212,7 @@ class Session:
             elif kind == "response.cancel":
                 await self.cancel()
             elif kind == "speech_text_buffer.commit":
-                text = event.get("text")
+                text = self.tutor.welcome if self.tutor else event.get("text")
                 if not isinstance(text, str) or not 0 < len(text) <= 8192:
                     raise ValueError("invalid greeting")
                 await send(self.upstream, {"type": "response.create", "response": {
@@ -225,10 +229,16 @@ class Session:
             if kind == "input_audio_buffer.speech_started":
                 self.last_question = item
                 out = {"type": ASR + "started", "question_id": item, "item_id": item}
+            elif kind == "input_audio_buffer.speech_stopped" and self.tutor:
+                # The device pauses its idle timer on speech start. End the turn
+                # even when the VAD segment yields no reply or transcript.
+                out = {"type": ASR + "ended_empty", "question_id": item, "item_id": item}
             elif kind == "input_audio_buffer.committed":
                 self.last_question = item
                 continue
             elif kind.startswith(ASR):
+                if self.tutor:
+                    continue
                 if kind not in {ASR + "delta", ASR + "completed", ASR + "failed"}:
                     continue
                 out = {k: event[k] for k in ("type", "delta", "transcript", "item_id") if k in event}
@@ -250,6 +260,8 @@ class Session:
                 out = {"type": kind, "response_id": rid, "usage": response.get("usage")}
             elif kind in {"response.output_audio.delta", "response.output_audio.done",
                           "response.output_audio_transcript.delta", "response.output_audio_transcript.done"}:
+                if self.tutor and kind.startswith("response.output_audio_transcript."):
+                    continue
                 if event.get("response_id") != self.response_id:
                     continue
                 if self.cancelling and kind != "response.output_audio.done":
@@ -281,13 +293,13 @@ class Session:
                     raise UpstreamError(response.get("status_details") or {})
 
 
-async def configure_upstream(upstream, create, voice, silence_ms):
+async def configure_upstream(upstream, create, voice, silence_ms, tutor=None):
     created = await receive(upstream)
     if created["type"] == "error":
         raise UpstreamError(created)
     if created["type"] != "session.created":
         raise ValueError("upstream session unavailable")
-    await send(upstream, session_update(create, voice, silence_ms))
+    await send(upstream, session_update(create, voice, silence_ms, tutor))
     updated = await receive(upstream)
     if updated["type"] == "error":
         raise UpstreamError(updated)
@@ -296,14 +308,14 @@ async def configure_upstream(upstream, create, voice, silence_ms):
     return created["session"]["id"]
 
 
-async def relay_session(speaker, upstream, *, voice="marin", silence_ms=1200):
+async def relay_session(speaker, upstream, *, voice="marin", silence_ms=1200, tutor=None):
     async def handshake():
         create = await receive(speaker)
-        session_id = await configure_upstream(upstream, create, voice, silence_ms)
+        session_id = await configure_upstream(upstream, create, voice, silence_ms, tutor)
         await send(speaker, {"type": "session.created", "session": {"id": session_id}})
 
     await asyncio.wait_for(handshake(), 12)
-    session = Session(speaker, upstream, silence_ms)
+    session = Session(speaker, upstream, silence_ms, tutor)
     tasks = [asyncio.create_task(session.from_speaker()), asyncio.create_task(session.from_upstream())]
     try:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -342,6 +354,18 @@ def diagnostic(exc, using_proxy):
 
 
 async def main(check_upstream=False):
+    profile = os.environ.get("XIAOAI_TUTOR_PROFILE")
+    tutor = None
+    if check_upstream and (profile is not None or sys.platform == "win32"):
+        # A configuration-only probe doesn't collect audio or require a child's session approval.
+        tutor = resolve_tutor("parent_demo")
+    elif profile is not None:
+        try:
+            tutor = resolve_tutor(profile)
+        except TutorAccessError as exc:
+            raise SystemExit(str(exc)) from None
+    elif sys.platform == "win32":
+        raise SystemExit("请通过 Windows 启动器选择「仅家长代说」或「儿童直接对话」后启动音箱。")
     settings = Upstream.from_environment()
     silence_ms = int(os.environ.get("BRIDGE_SILENCE_MS", "1200"))
     if not 150 <= silence_ms <= 5000:
@@ -350,10 +374,11 @@ async def main(check_upstream=False):
         try:
             async with settings.connect() as upstream:
                 create = {"type": "session.create", "session": {"instructions": ""}}
-                await asyncio.wait_for(configure_upstream(upstream, create, settings.voice, silence_ms), 12)
+                await asyncio.wait_for(configure_upstream(upstream, create, settings.voice, silence_ms, tutor), 12)
         except Exception as exc:
             raise SystemExit(diagnostic(exc, bool(settings.proxy))) from None
-        print(f"OpenAI Realtime OK: {settings.model}, {settings.voice}, gpt-transcribe. "
+        input_text = "no input transcription" if tutor else "gpt-transcribe"
+        print(f"OpenAI Realtime OK: {settings.model}, {settings.voice}, {input_text}. "
               "No audio sent or response requested.")
         return
 
@@ -370,7 +395,7 @@ async def main(check_upstream=False):
     async def handle(speaker):
         try:
             async with settings.connect() as upstream:
-                await relay_session(speaker, upstream, voice=settings.voice, silence_ms=silence_ms)
+                await relay_session(speaker, upstream, voice=settings.voice, silence_ms=silence_ms, tutor=tutor)
         except Exception as exc:
             LOG.warning("Session ended: %s", diagnostic(exc, bool(settings.proxy)))
             try:

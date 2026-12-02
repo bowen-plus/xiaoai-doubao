@@ -7,6 +7,7 @@ import sys
 
 from bridge import Upstream, UpstreamError, diagnostic, receive, send
 from speaker_protocol import decode_audio
+from tutor import TutorAccessError, resolve_tutor
 
 RATE = 24000
 MIN_FRAMES = RATE // 10
@@ -50,7 +51,7 @@ def device_settings(sd, kind):
     return info["name"], options
 
 
-async def configure(ws, voice):
+async def configure(ws, voice, profile):
     async def expect(kind):
         event = await receive(ws)
         if event["type"] == "error":
@@ -62,8 +63,7 @@ async def configure(ws, voice):
     pcm = {"type": "audio/pcm", "rate": RATE}
     await send(ws, {"type": "session.update", "session": {
         "type": "realtime", "output_modalities": ["audio"],
-        "instructions": "You are a conversational voice assistant. Respond briefly in the "
-                        "user's language unless they request another language.",
+        "instructions": profile.instructions,
         "audio": {"input": {"format": pcm, "turn_detection": None},
                   "output": {"format": pcm, "voice": voice}},
     }})
@@ -119,12 +119,14 @@ async def answer(ws, pcm, speaker):
             return
 
 
-async def talk(sd, upstream):
+async def talk(sd, upstream, profile_name=None):
+    profile = resolve_tutor(profile_name)
+    print(profile.console_notice, flush=True)
     mic_name, mic = device_settings(sd, "input")
     speaker_name, speakers = device_settings(sd, "output")
     print(f"麦克风  {mic_name}\n播放设备  {speaker_name}")
     async with upstream.connect() as ws:
-        await asyncio.wait_for(configure(ws, upstream.voice), 15)
+        await asyncio.wait_for(configure(ws, upstream.voice, profile), 15)
         while True:
             print("\n回车开始说话，Q 退出。", flush=True)
             action = None
@@ -161,7 +163,7 @@ def main():
         pass
     except sd.PortAudioError as exc:
         raise SystemExit(f"声音设备未就绪（{exc}）。请检查 Windows 的默认输入/输出设备和麦克风隐私权限。") from None
-    except AudioError as exc:
+    except (AudioError, TutorAccessError) as exc:
         raise SystemExit(str(exc)) from None
     except Exception as exc:
         raise SystemExit(diagnostic(exc, bool(upstream.proxy))) from None

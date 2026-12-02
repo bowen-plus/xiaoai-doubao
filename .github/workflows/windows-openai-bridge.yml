@@ -15,7 +15,7 @@ permissions:
 jobs:
   desktop:
     runs-on: windows-2022
-    timeout-minutes: 12
+    timeout-minutes: 15
     defaults:
       run:
         shell: powershell
@@ -34,3 +34,31 @@ jobs:
           if ($PSVersionTable.PSVersion.Major -ne 5) { throw "Expected Windows PowerShell 5.1" }
           .\openai-bridge\Start-Windows.cmd -Mode Test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+          architecture: x64
+      - name: Bundle the Windows runtime and its dependencies
+        run: |
+          python openai-bridge/build_portable.py dist/XiaoAI-Tutor-Windows-x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise the download without pip or an API key
+        run: |
+          $env:OPENAI_API_KEY = $null
+          $env:PIP_NO_INDEX = "1"
+          $kit = Join-Path $env:RUNNER_TEMP "portable audio smoke"
+          Copy-Item -LiteralPath dist/XiaoAI-Tutor-Windows-x64 -Destination $kit -Recurse
+          & "$kit\Start-Windows.cmd" -Mode Test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          '0' | & "$kit\Start-Windows.cmd" -Mode Local
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @('1', '0') | & "$kit\runtime\python.exe" -X utf8 "$kit\openai-bridge\local_tutor.py" --no-voice --progress "$env:RUNNER_TEMP\offline-progress.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload the tested double-click package
+        uses: actions/upload-artifact@v4
+        with:
+          name: XiaoAI-Tutor-Windows-x64
+          path: 'speaker project/dist/XiaoAI-Tutor-Windows-x64/'
+          retention-days: 30
+          if-no-files-found: error
+          include-hidden-files: true

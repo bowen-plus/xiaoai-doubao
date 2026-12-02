@@ -3,10 +3,12 @@ import base64
 from contextlib import contextmanager, redirect_stdout
 import io
 import json
+import os
 import unittest
 from unittest.mock import Mock, patch
 
 from pc_voice import AudioError, MIN_FRAMES, UpstreamError, answer, talk
+from tutor import TutorAccessError, resolve_tutor
 
 
 class Provider:
@@ -73,6 +75,35 @@ class Computer:
 
 
 class PCVoiceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_default_demo_only_invites_the_parent_to_use_the_microphone(self):
+        with patch.dict(os.environ, {}, clear=True):
+            profile = resolve_tutor()
+            self.assertEqual(profile.name, "parent_demo")
+            self.assertFalse(profile.child_direct)
+            self.assertIn("成年人", profile.instructions)
+            self.assertIn("成人", profile.console_notice)
+
+    async def test_direct_child_mode_checks_parent_confirmation_before_device_or_network_access(self):
+        pc, provider = Mock(), Mock()
+        for name in ("child_tutor", "unrecognized"):
+            with self.subTest(name=name), patch.dict(os.environ, {"XIAOAI_TUTOR_PROFILE": name}, clear=True):
+                with self.assertRaises(TutorAccessError):
+                    await talk(pc, provider)
+        pc.query_devices.assert_not_called()
+        pc.RawInputStream.assert_not_called()
+        provider.connect.assert_not_called()
+
+    async def test_approved_child_mode_sends_tutor_instructions_and_no_transcription_setting(self):
+        pc, provider = Computer(), Provider()
+        with patch.dict(os.environ, {"XIAOAI_TUTOR_PROFILE": "child_tutor", "XIAOAI_CHILD_ZDR_CONFIRMED": "1"}), \
+             patch("pc_voice.command", return_value="quit"), redirect_stdout(io.StringIO()):
+            await talk(pc, provider)
+            self.assertTrue(resolve_tutor().child_direct)
+            self.assertEqual(provider.sent[0]["session"]["instructions"], resolve_tutor().instructions)
+        self.assertNotIn("transcription", provider.sent[0]["session"]["audio"]["input"])
+        self.assertNotIn("tracing", provider.sent[0]["session"])
+        self.assertEqual(len(provider.sent), 1)
+
     async def test_two_turns_share_one_keyed_session_and_do_not_record_during_playback(self):
         pc, provider = Computer(), Provider()
         commands = ["enter", "enter", None, "enter", "enter", None, "quit"]

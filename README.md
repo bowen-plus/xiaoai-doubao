@@ -6,7 +6,7 @@
 
 ## 使用 OpenAI 实时语音
 
-Windows 10 用户可以解压项目，打开 `openai-bridge` 文件夹，双击 `Start-Windows.cmd`。先检查 OpenAI API，再用电脑的麦克风和扬声器直接对话。接入已配置的小爱音箱时，Windows 电脑也可以充当语音中转。Mac 用户可使用终端版中转。[Windows 10 使用指南](openai-bridge/WINDOWS.md) · [Mac 使用指南](openai-bridge/README.md)
+家里常开的 Windows 10 电脑可以用作六岁儿童的学习主机。解压 x64 便携包，双击 `Start-Windows.cmd`，选 3 保持家庭中转运行。装好配套应用并完成配对的 OH2P 音箱在本地识别 **“你好里奥”**，随后通过电脑连接 OpenAI，由音箱播放家教的回答。没有音箱时可由家长选 2 试教，或让孩子选 6 做离线启蒙练习。儿童直接使用云端语音前请先核对项目的数据设置。[Windows 10 家庭学习助手](openai-bridge/WINDOWS.md) · [Mac 使用指南](openai-bridge/README.md)
 
 ## 它能做什么
 
