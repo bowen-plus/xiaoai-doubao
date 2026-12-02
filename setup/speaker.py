@@ -33,6 +33,16 @@ BRIDGE_CA_PATH = APP + '/assets/openai-bridge-ca.crt'
 # Match the managed executable and the guardian's script argument. A stale PID
 # file may refer to an unrelated process after reboot.
 STOP_MANAGED_APP = r'''
+stop_one() {
+  kill "$1" 2>/dev/null || return 0
+  remaining=8
+  while kill -0 "$1" 2>/dev/null; do
+    case "$(cat "/proc/$1/stat" 2>/dev/null || true)" in *') Z '*) break ;; esac
+    [ "$remaining" -gt 0 ] || return 1
+    sleep 1
+    remaining=$((remaining - 1))
+  done
+}
 if [ -f guardian.pid ] && [ ! -L guardian.pid ]; then
   pid=$(cat guardian.pid)
   case "$pid" in ''|*[!0-9]*) exit 1 ;; esac
@@ -41,14 +51,14 @@ if [ -f guardian.pid ] && [ ! -L guardian.pid ]; then
     if tr '\0' '\n' < "/proc/$pid/cmdline" | grep -Fxq "$PWD/boot.sh" ||
        { [ "$(readlink "/proc/$pid/cwd")" = "$PWD" ] &&
          tr '\0' '\n' < "/proc/$pid/cmdline" | grep -Fxq './boot.sh'; }; then
-      kill "$pid" 2>/dev/null || true
+      stop_one "$pid"
     fi
   fi
 fi
 for pid in $(pidof xiaoai_plus_speaker || true); do
   case "$pid" in ''|*[!0-9]*) exit 1 ;; esac
   if [ "$pid" -gt 1 ] && [ "$(readlink "/proc/$pid/exe")" = "$PWD/xiaoai_plus_speaker" ]; then
-    kill "$pid" 2>/dev/null || true
+    stop_one "$pid"
   fi
 done
 '''
@@ -188,12 +198,16 @@ cd "$1"
 backup=$2/previous
 test -f "$backup/complete" || exit 0
 $STOP_APP
-cp -p "$backup/xiaoai_plus_speaker" "$backup/config.ini" .
+cp -p "$backup/xiaoai_plus_speaker" "$2/restore-speaker"
+cp -p "$backup/config.ini" "$2/restore-config"
 if [ -f "$backup/openai-bridge-ca.crt" ]; then
-  cp -p "$backup/openai-bridge-ca.crt" assets/
+  cp -p "$backup/openai-bridge-ca.crt" "$2/restore-ca"
+  mv "$2/restore-ca" assets/openai-bridge-ca.crt
 else
   rm -f assets/openai-bridge-ca.crt
 fi
+mv "$2/restore-speaker" xiaoai_plus_speaker
+mv "$2/restore-config" config.ini
 if [ "$3" = restart ]; then /bin/sh "$PWD/boot.sh" </dev/null >/dev/null; fi
 '''
         restart = 'simulate' if a.skip_arm_checks else 'restart'

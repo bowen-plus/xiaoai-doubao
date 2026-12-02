@@ -114,4 +114,21 @@ class BridgeUpdateTest(unittest.TestCase):
         self.assertTrue(any('cp -p "$backup/xiaoai_plus_speaker"' in cmd for cmd in calls))
         self.assertTrue(calls[-1].startswith('rmdir '))
 
+    def test_upload_failure_discards_staging_without_touching_application(self):
+        stage = speaker.APP + '/bridge-update-abc123'
+        def offline(_, command, *args, **kwargs):
+            if 'mktemp -d' in command:
+                return stage
+            if 'chmod 600' in command:
+                raise RuntimeError('upload failed')
+            return ''
+        a = self.args()
+        with patch.object(speaker, 'precheck', return_value='EXISTING_INSTALL'), \
+             patch.object(speaker, 'ssh', side_effect=offline) as ssh:
+            with self.assertRaisesRegex(RuntimeError, 'upload failed'):
+                speaker.update_bridge_application(a, speaker.bridge_payload(a))
+        commands = [call.args[1] for call in ssh.call_args_list]
+        self.assertIn('rmdir ' + stage, commands[-1])
+        self.assertFalse(any('mkdir "$stage/previous"' in cmd for cmd in commands))
+
 if __name__=='__main__':unittest.main()
