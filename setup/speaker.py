@@ -18,6 +18,9 @@ import subprocess
 import sys
 import tarfile
 import time
+if sys.flags.isolated:
+    # The Windows embedded runtime omits the source script's own directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 from firmware import LOCAL, ROOT, download, sha, StatusParser
 
 PACKAGE_SHA = '34629b02148219eed88eb1662b50c13ff7c221b176a3fb0231eec38c770704d5'
@@ -29,6 +32,8 @@ CA_URL = 'https://curl.se/ca/cacert-2026-11-05.pem'
 CA_SHA = '427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285'
 APP='/data/xiaoai-plus'
 BRIDGE_CA_PATH = APP + '/assets/openai-bridge-ca.crt'
+FAMILY_KEYWORDS = 'keywords_nihao_liao.txt'
+FAMILY_KEYWORDS_PATH = APP + '/keywords/' + FAMILY_KEYWORDS
 
 # Match the managed executable and the guardian's script argument. A stale PID
 # file may refer to an unrelated process after reboot.
@@ -110,6 +115,41 @@ def precheck(a, size):
     if int(df[3])*1024<=size*2: raise RuntimeError('/data剩余空间必须大于安装包两倍')
     return text
 
+def check_private_ini(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
+        raise RuntimeError('音箱INI须为普通文件，最多64 KiB')
+    if os.name != 'nt':
+        if stat.S_IMODE(info.st_mode) != 0o600:
+            raise RuntimeError('音箱INI须为0600')
+        return
+    if getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise RuntimeError('音箱INI不能是重解析点')
+    # prepare.py creates a protected pairing directory with inheritable ACEs
+    # for this user and SYSTEM. Check the effective file ACL before reading its token.
+    script = r'''
+$ErrorActionPreference = 'Stop'
+$path = $env:XIAOAI_PRIVATE_INI
+$sid = [System.Security.Principal.SecurityIdentifier]
+$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$acl = Get-Acl -LiteralPath $path
+$folder = Get-Acl -LiteralPath ([IO.Path]::GetDirectoryName($path))
+if (-not $folder.AreAccessRulesProtected) { exit 1 }
+foreach ($item in @($folder, $acl)) {
+  $allows = @($item.GetAccessRules($true, $true, $sid) |
+      Where-Object { $_.AccessControlType -eq 'Allow' } |
+      ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+  if ($user -notin $allows -or @($allows | Where-Object { $_ -notin @($user, 'S-1-5-18') }).Count) { exit 1 }
+  if ($item.GetOwner($sid).Value -notin @($user, 'S-1-5-18', 'S-1-5-32-544')) { exit 1 }
+}
+'''
+    powershell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    result = subprocess.run([str(powershell), '-NoProfile', '-NonInteractive', '-Command', script],
+                            env={**os.environ, 'XIAOAI_PRIVATE_INI': str(path.absolute())},
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
+    if result.returncode:
+        raise RuntimeError('请使用prepare.py的私有配对目录，确认该目录和INI只允许当前用户和SYSTEM访问')
+
 def bridge_payload(a):
     """Validate an application-only update locally before contacting the speaker."""
     if not (a.openai_bridge_config and a.bridge_ca and a.package and a.package_sha):
@@ -118,9 +158,7 @@ def bridge_payload(a):
         raise RuntimeError('OpenAI模式从完整INI读取设置，请勿另传记忆或孩子参数')
     if not re.fullmatch('[0-9a-fA-F]{64}', a.package_sha) or sha(a.package) != a.package_sha.lower():
         raise RuntimeError('自编译安装包的SHA-256不匹配')
-    info = a.openai_bridge_config.lstat()
-    if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 65536:
-        raise RuntimeError('音箱INI须为0600的普通文件，最多64 KiB')
+    check_private_ini(a.openai_bridge_config)
     ini = a.openai_bridge_config.read_bytes()
     cfg = configparser.ConfigParser(interpolation=None)
     cfg.read_string(ini.decode('utf-8'))
@@ -129,35 +167,51 @@ def bridge_payload(a):
             cfg.get('realtime', 'api_key', fallback='') or
             cfg.get('realtime.openai_bridge', 'ca_file', fallback='') != BRIDGE_CA_PATH or
             not re.fullmatch('[a-f0-9]{64}', cfg.get('realtime.openai_bridge', 'token', fallback=''))):
-        raise RuntimeError('请使用prepare.py生成的OpenAI音箱INI，API Key只放在Mac')
+        raise RuntimeError('请使用prepare.py生成的OpenAI音箱INI，API Key只放在中转电脑')
+    selected_keywords = cfg.get('wakeup', 'keywords_file', fallback='')
+    if (cfg.get('realtime.openai_bridge', 'profile', fallback='') in ('parent_demo', 'child_tutor') and
+            selected_keywords != FAMILY_KEYWORDS_PATH):
+        raise RuntimeError('此陪练模式需要「你好里奥」唤醒词，请生成新的配对目录')
     cert = a.bridge_ca.read_bytes()
     if len(cert) > 65536 or not re.fullmatch(
             rb'\s*-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----\s*', cert):
         raise RuntimeError('请提供单张PEM格式的公开CA证书')
     ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=cert.decode('ascii'))
+    files = {'config.ini': ini, 'openai-bridge-ca.crt': cert}
     with tarfile.open(a.package) as archive:
-        name = 'oh2p/xiaoai_plus_speaker'
-        members = [item for item in archive.getmembers() if item.name == name]
-        if len(members) != 1 or not members[0].isfile() or not 0 < members[0].size <= 96 * 1024 * 1024:
-            raise RuntimeError('自编译包缺少音箱程序或格式错误')
-        binary = archive.extractfile(members[0]).read()
-    if b'invalid realtime.openai_bridge.host' not in binary:
-        raise RuntimeError('安装包中的音箱程序不含OpenAI中转支持，请从本分支重新编译')
-    return {'xiaoai_plus_speaker': binary, 'config.ini': ini, 'openai-bridge-ca.crt': cert}
+        def member(name, limit):
+            entries = [entry for entry in archive.getmembers() if entry.name == 'oh2p/' + name]
+            if len(entries) != 1 or not entries[0].isfile() or not 0 < entries[0].size <= limit:
+                raise RuntimeError('音箱应用安装包缺少必需文件或格式错误：' + name)
+            return archive.extractfile(entries[0]).read()
+        binary = member('xiaoai_plus_speaker', 96 * 1024 * 1024)
+        if b'invalid realtime.openai_bridge.host' not in binary:
+            raise RuntimeError('安装包中的音箱程序不含OpenAI中转支持，请使用本分支的应用包')
+        files['xiaoai_plus_speaker'] = binary
+        if selected_keywords == FAMILY_KEYWORDS_PATH:
+            keywords = member('keywords/' + FAMILY_KEYWORDS, 16384).replace(b'\r\n', b'\n')
+            source = Path(__file__).resolve().parents[1] / 'xiaoai-plus' / 'keywords' / FAMILY_KEYWORDS
+            if keywords != source.read_bytes().replace(b'\r\n', b'\n'):
+                raise RuntimeError('应用包的唤醒词与本版本不匹配，请使用配套发布文件')
+            files[FAMILY_KEYWORDS] = keywords
+    return files
 
 def update_bridge_application(a, files):
     status = precheck(a, len(files['xiaoai_plus_speaker']))
     if 'EXISTING_INSTALL' not in status.splitlines():
         raise RuntimeError('OpenAI更新仅适用于已安装原项目的音箱')
     print(status)
-    ssh(a, 'cd ' + APP + ' && test -x xiaoai_plus_speaker && test -f boot.sh && test -d assets && test -f config.ini')
+    check = 'cd ' + APP + ' && test -x xiaoai_plus_speaker && test -f boot.sh && test -d assets && test -f config.ini'
+    if FAMILY_KEYWORDS in files:
+        check += ' && test -d keywords && test ! -L keywords'
+    ssh(a, check)
     if a.check_only:
         return
     stage = ssh(a, 'umask 077; mktemp -d ' + APP + '/bridge-update-XXXXXX').strip()
     if not re.fullmatch(re.escape(APP) + '/bridge-update-[A-Za-z0-9]+', stage):
         raise RuntimeError('不能创建音箱应用更新目录')
     # Write and validate all new files before replacing any installed file. Keep an
-    # application-only rollback directory containing the old binary, INI and CA.
+    # rollback directory for each application file replaced in this update.
     lock = APP + '/.bridge-update-lock'
     try:
         for name, data in files.items():
@@ -178,9 +232,20 @@ stage=$2
 mkdir "$stage/previous"
 cp -p xiaoai_plus_speaker config.ini "$stage/previous/"
 if [ -f assets/openai-bridge-ca.crt ]; then cp -p assets/openai-bridge-ca.crt "$stage/previous/"; fi
+wordfile=keywords_nihao_liao.txt
+if [ -f "$stage/$wordfile" ]; then
+  test -d keywords && test ! -L keywords || exit 1
+  test ! -L "keywords/$wordfile" || exit 1
+  if [ -e "keywords/$wordfile" ]; then
+    test -f "keywords/$wordfile" || exit 1
+    cp -p "keywords/$wordfile" "$stage/previous/$wordfile"
+  fi
+  touch "$stage/previous/update-keywords"
+fi
 touch "$stage/previous/complete"
 $STOP_APP
 mv "$stage/openai-bridge-ca.crt" assets/openai-bridge-ca.crt
+if [ -f "$stage/$wordfile" ]; then mv "$stage/$wordfile" "keywords/$wordfile"; fi
 mv "$stage/xiaoai_plus_speaker" xiaoai_plus_speaker
 mv "$stage/config.ini" config.ini
 '''
@@ -207,6 +272,15 @@ else
   rm -f assets/openai-bridge-ca.crt
 fi
 mv "$2/restore-speaker" xiaoai_plus_speaker
+wordfile=keywords_nihao_liao.txt
+if [ -f "$backup/update-keywords" ]; then
+  if [ -f "$backup/$wordfile" ]; then
+    cp -p "$backup/$wordfile" "$2/restore-keywords"
+    mv "$2/restore-keywords" "keywords/$wordfile"
+  else
+    rm -f "keywords/$wordfile"
+  fi
+fi
 mv "$2/restore-config" config.ini
 if [ "$3" = restart ]; then /bin/sh "$PWD/boot.sh" </dev/null >/dev/null; fi
 '''
@@ -316,17 +390,17 @@ def uninstall(a):
 
 def entry():
     os.umask(0o077);step=int(sys.argv.pop(1))
-    p=StatusParser(description={8:'按米家App MAC寻找同网段音箱，保存SSH指纹并只读检查；首次请核对打印指纹。',9:'安装到/data/xiaoai-plus；先在Mac创建0600的.local/volc_key；--execute才写入，--check-only只读。',10:'停豆包、改名boot.sh并重启回原厂小爱；保留数据；--execute才执行。'}[step],epilog='OK: help complete\nNEXT: 按本步说明操作。',formatter_class=argparse.RawDescriptionHelpFormatter)
+    p=StatusParser(description={8:'按米家App MAC寻找同网段音箱，保存SSH指纹并只读检查；首次请核对打印指纹。',9:'更新音箱应用。豆包模式读取.local/volc_key，OpenAI模式使用配对INI和公开CA。--check-only只读，--execute才写入。',10:'停豆包、改名boot.sh并重启回原厂小爱；保留数据；--execute才执行。'}[step],epilog='OK: help complete\nNEXT: 按本步说明操作。',formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('mac',nargs='?',help='米家App中的MAC，08必填；--host仅用于已知地址或本地Docker')
     p.add_argument('--host',help='指定SSH地址，Docker测试用127.0.0.1')
     p.add_argument('--port',type=int,default=22)
     p.add_argument('--key',type=Path,default=Path('~/.ssh/xiaoai_doubao_rsa'))
     p.add_argument('--known-hosts',type=Path,default=LOCAL/'known_hosts')
-    p.add_argument('--package',type=Path,help='本地v0.1.0安装包')
+    p.add_argument('--package',type=Path,help='本地音箱应用安装包（tar.gz）')
     p.add_argument('--package-sha',help='自己编译的安装包的SHA-256；配合 --package 使用，不填则按发布包校验')
     if step == 9:
         p.add_argument('--openai-bridge-config',type=Path,help='prepare.py生成的完整私有INI；更新已安装的音箱应用')
-        p.add_argument('--bridge-ca',type=Path,help='Mac中转的公开CA证书；与自编译安装包和INI配套使用')
+        p.add_argument('--bridge-ca',type=Path,help='配对目录中的公开CA证书，与应用安装包和INI配套使用')
     p.add_argument('--child',action='append',help='孩子名字，可重复 --child Amy --child Ben')
     p.add_argument('--memory-server',help='可选记忆后台URL')
     p.add_argument('--device-secret-file',type=Path,help='可选记忆后台设备密钥文件(0600)')
@@ -352,13 +426,16 @@ def entry():
     try:
         if step!=8 and not a.host:
             saved=json.loads((LOCAL/'speaker.json').read_text());a.host=saved['host'];a.port=saved['port']
-        if not a.check_only:LOCAL.mkdir(mode=0o700,exist_ok=True)
+        if not a.check_only and not bridge_mode:LOCAL.mkdir(mode=0o700,exist_ok=True)
         if step==8:discovery(a)
         elif bridge_mode:update_bridge_application(a, payload)
         elif step==9:install(a)
         else:uninstall(a)
         print('OK: '+('装前检查完成' if a.check_only else str(step)+' complete'))
-        print('NEXT: '+{8:'开通火山并创建.local/volc_key，再运行 bash setup/09-install.sh --execute',9:'对音箱说“豆包豆包”' if not a.check_only else '检查通过；需要安装时添加 --execute',10:'试喊“小爱同学”，在米家App确认正常'}[step])
+        wake_hint = '按配置中的唤醒词呼叫音箱' if bridge_mode else '对音箱说“豆包豆包”'
+        if bridge_mode and FAMILY_KEYWORDS in payload:
+            wake_hint = '在电脑上启动对应的陪练中转，再对音箱说“你好里奥”'
+        print('NEXT: '+{8:'开通火山并创建.local/volc_key，再运行 bash setup/09-install.sh --execute',9:wake_hint if not a.check_only else '检查通过；需要安装时添加 --execute',10:'试喊“小爱同学”，在米家App确认正常'}[step])
     except Exception as e:
         # Never render exception payloads that could contain generated configuration.
         reason=str(e) if isinstance(e,RuntimeError) else type(e).__name__

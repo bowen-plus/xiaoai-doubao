@@ -1,0 +1,102 @@
+name: OH2P speaker application
+
+on:
+  push:
+    branches: [openai-realtime-windows]
+    paths:
+      - 'xiaoai-plus/**'
+      - 'openai-bridge/prepare.py'
+      - '.github/workflows/oh2p-tutor-app.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Restore patched ARM speech libraries
+        id: sherpa
+        uses: actions/cache/restore@v4
+        with:
+          path: xiaoai-plus/assets/sherpa_onnx_static
+          key: oh2p-armhf-sherpa-v1-${{ hashFiles('xiaoai-plus/toolchain/Dockerfile', 'xiaoai-plus/toolchain/Makefile', 'xiaoai-plus/toolchain/build-sherpa-static.sh', 'xiaoai-plus/toolchain/sherpa-kws-observability.patch', 'xiaoai-plus/armv7-linux-gnueabihf.cmake') }}
+      - name: Build the toolchain and missing libraries
+        run: |
+          if [[ "${{ steps.sherpa.outputs.cache-hit }}" == true ]]; then
+            make -C xiaoai-plus/toolchain build
+          else
+            make -C xiaoai-plus/toolchain build-sherpa-static
+          fi
+      - name: Cache patched ARM speech libraries
+        if: steps.sherpa.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: xiaoai-plus/assets/sherpa_onnx_static
+          key: ${{ steps.sherpa.outputs.cache-primary-key }}
+      - name: Cross-compile the speaker application
+        run: |
+          make -C xiaoai-plus/toolchain compile
+          binary=xiaoai-plus/build-armv7/xiaoai_plus_speaker
+          test -s "$binary"
+          readelf -hW "$binary" > "$RUNNER_TEMP/elf-header"
+          grep -Eq 'Class:[[:space:]]+ELF32' "$RUNNER_TEMP/elf-header"
+          grep -Eq 'Machine:[[:space:]]+ARM$' "$RUNNER_TEMP/elf-header"
+          grep -Fq 'hard-float ABI' "$RUNNER_TEMP/elf-header"
+          readelf -lW "$binary" > "$RUNNER_TEMP/elf-segments"
+          readelf -dW "$binary" > "$RUNNER_TEMP/elf-dynamic"
+          if grep -wq INTERP "$RUNNER_TEMP/elf-segments" || grep -wq NEEDED "$RUNNER_TEMP/elf-dynamic"; then
+            echo "Expected the self-contained OH2P application" >&2
+            exit 1
+          fi
+      - name: Run ARM configuration validation under emulation
+        run: |
+          if ! command -v qemu-arm >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends qemu-user
+          fi
+          python3 openai-bridge/prepare.py 192.168.1.20 --child-tutor --out "$RUNNER_TEMP/pairing"
+          grep -Fxq 'keywords_file = /data/xiaoai-plus/keywords/keywords_nihao_liao.txt' "$RUNNER_TEMP/pairing/config.ini"
+          qemu-arm xiaoai-plus/build-armv7/xiaoai_plus_speaker --check-config -c "$RUNNER_TEMP/pairing/config.ini"
+      - name: Verify the app package and wake word
+        run: |
+          bash xiaoai-plus/toolchain/package-release.sh
+          mkdir dist/oh2p
+          package=dist/oh2p/xiaoai-tutor-oh2p.tar.gz
+          mv dist/xiaoai-doubao-oh2p-v0.1.0.tar.gz "$package"
+          python3 - "$package" <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          import sys
+          import tarfile
+
+          root = Path('xiaoai-plus')
+          keywords = 'keywords/keywords_nihao_liao.txt'
+          with tarfile.open(sys.argv[1], 'r:gz') as archive:
+              for name, file in [('xiaoai_plus_speaker', root / 'build-armv7/xiaoai_plus_speaker'),
+                                 (keywords, root / keywords)]:
+                  member = archive.getmember('oh2p/' + name)
+                  if not member.isfile() or archive.extractfile(member).read() != file.read_bytes():
+                      sys.exit(f'Packaged file does not match build: {name}')
+              if not archive.getmember('oh2p/xiaoai_plus_speaker').mode & 0o111:
+                  sys.exit('Packaged application is not executable')
+          labels = [(line.rsplit('@', 1)[-1]) for line in (root / keywords).read_text(encoding='utf-8').splitlines()
+                    if line.strip() and not line.lstrip().startswith('#')]
+          if Counter(labels) != {'你好里奥': 1, '结束': 6}:
+              sys.exit('Unexpected OH2P keyword profile')
+          PY
+          (cd dist/oh2p && sha256sum xiaoai-tutor-oh2p.tar.gz > SHA256SUMS.txt)
+      - name: Upload the managed-speaker application and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: XiaoAI-Tutor-OH2P
+          path: dist/oh2p/
+          retention-days: 30
+          if-no-files-found: error

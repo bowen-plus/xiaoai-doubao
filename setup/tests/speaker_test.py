@@ -1,6 +1,7 @@
 """Offline checks of the startup log wait; no SSH or device access."""
 import hashlib
 import io
+import os
 from pathlib import Path
 import sys
 import subprocess
@@ -25,6 +26,7 @@ class ReadyTest(unittest.TestCase):
             self.assertIn('tail -c +124',ssh.call_args.args[1])
             clock.sleep.assert_called_once_with(1)
 
+    @unittest.skipIf(os.name == 'nt', 'Device log shell simulation requires a POSIX host')
     def test_ready_after_log_truncation(self):
         with tempfile.TemporaryDirectory() as tmp:
             log=Path(tmp)/'xiaoai_plus.log'
@@ -51,12 +53,24 @@ class BridgeUpdateTest(unittest.TestCase):
         prepare = Path(__file__).resolve().parents[2] / 'openai-bridge' / 'prepare.py'
         subprocess.run([sys.executable, str(prepare), '192.168.1.10', '--out', str(cls.root)],
                        check=True, stdout=subprocess.DEVNULL)
+        cls.family = cls.root.parent / 'family'
+        subprocess.run([sys.executable, str(prepare), '192.168.1.10', '--out', str(cls.family), '--parent-demo'],
+                       check=True, stdout=subprocess.DEVNULL)
+        source = prepare.parents[1] / 'xiaoai-plus' / 'keywords' / speaker.FAMILY_KEYWORDS
+        cls.keywords = source.read_bytes().replace(b'\r\n', b'\n')
         cls.package = cls.root / 'test.tar.gz'
         cls.binary = b'test fixture: invalid realtime.openai_bridge.host'
-        with tarfile.open(cls.package, 'w:gz') as archive:
-            info = tarfile.TarInfo('oh2p/xiaoai_plus_speaker')
-            info.size = len(cls.binary)
-            archive.addfile(info, io.BytesIO(cls.binary))
+        cls.write_package(cls.package, [cls.keywords])
+
+    @classmethod
+    def write_package(cls, package, keywords):
+        with tarfile.open(package, 'w:gz') as archive:
+            entries = [('oh2p/xiaoai_plus_speaker', cls.binary)]
+            entries.extend(('oh2p/keywords/' + speaker.FAMILY_KEYWORDS, data) for data in keywords)
+            for name, data in entries:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
 
     def args(self):
         return SimpleNamespace(openai_bridge_config=self.root / 'config.ini',
@@ -64,6 +78,80 @@ class BridgeUpdateTest(unittest.TestCase):
                                package_sha=hashlib.sha256(self.package.read_bytes()).hexdigest(),
                                memory_server=None, device_secret_file=None, child=None,
                                skip_arm_checks=True, check_only=False)
+
+    def family_args(self):
+        a = self.args()
+        a.openai_bridge_config = self.family / 'config.ini'
+        a.bridge_ca = self.family / 'openai-bridge-ca.crt'
+        return a
+
+    def test_family_requires_exactly_one_matching_wake_file(self):
+        a = self.family_args()
+        self.assertEqual(speaker.bridge_payload(a)[speaker.FAMILY_KEYWORDS], self.keywords)
+        with tempfile.TemporaryDirectory() as tmp:
+            a.package = Path(tmp) / 'bad.tar.gz'
+            for contents in ([], [b'unrelated'], [self.keywords, self.keywords]):
+                with self.subTest(contents=len(contents)):
+                    self.write_package(a.package, contents)
+                    a.package_sha = hashlib.sha256(a.package.read_bytes()).hexdigest()
+                    with self.assertRaises(RuntimeError):
+                        speaker.bridge_payload(a)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows DACL test')
+    def test_native_private_pairing_rejects_unprotected_copy(self):
+        a = self.family_args()
+        speaker.check_private_ini(a.openai_bridge_config)
+        with tempfile.TemporaryDirectory() as tmp:
+            loose = Path(tmp) / 'config.ini'
+            loose.write_bytes(a.openai_bridge_config.read_bytes())
+            with self.assertRaisesRegex(RuntimeError, '私有配对目录'):
+                speaker.check_private_ini(loose)
+
+    @unittest.skipIf(os.name == 'nt', 'The target speaker runs a POSIX shell')
+    def test_activation_and_rollback_preserve_other_keywords(self):
+        for prior, fail in [(None, False), (None, True), (b'previous custom version', True)]:
+            with self.subTest(prior=prior, fail=fail), tempfile.TemporaryDirectory() as tmp:
+                app = Path(tmp)
+                (app / 'keywords').mkdir()
+                (app / 'assets').mkdir()
+                for name in ('config.ini', 'xiaoai_plus_speaker', 'boot.sh'):
+                    (app / name).write_bytes(b'old app')
+                other = app / 'keywords' / 'keywords_doubao_repeat_end.txt'
+                other.write_bytes(b'existing wake list')
+                custom = app / 'keywords' / 'my-custom.txt'
+                custom.write_bytes(b'other account')
+                selected = app / 'keywords' / speaker.FAMILY_KEYWORDS
+                if prior is not None:
+                    selected.write_bytes(prior)
+                stage = app / 'bridge-update-abc123'
+                stage.mkdir()
+                def local(_, command, data=None, **kwargs):
+                    if 'mktemp -d' in command:
+                        return str(stage)
+                    if data is not None:
+                        name = command.split('cat > ', 1)[1].split(';', 1)[0]
+                        Path(name).write_bytes(data)
+                    elif command.startswith('sh -c '):
+                        subprocess.run(['sh', '-c', command], check=True)
+                        if fail and 'mv "$stage/config.ini"' in command:
+                            raise RuntimeError('mock update interrupted')
+                    return ''
+                a = self.family_args()
+                files = speaker.bridge_payload(a)
+                with patch.object(speaker, 'APP', str(app)), patch.object(speaker, 'STOP_MANAGED_APP', ':'), \
+                     patch.object(speaker, 'precheck', return_value='EXISTING_INSTALL'), \
+                     patch.object(speaker, 'ssh', side_effect=local):
+                    if fail:
+                        with self.assertRaisesRegex(RuntimeError, 'interrupted'):
+                            speaker.update_bridge_application(a, files)
+                    else:
+                        speaker.update_bridge_application(a, files)
+                self.assertEqual(selected.read_bytes() if selected.exists() else None,
+                                 prior if fail else self.keywords)
+                self.assertEqual((app / 'config.ini').read_bytes(), b'old app' if fail else files['config.ini'])
+                self.assertEqual((app / 'xiaoai_plus_speaker').read_bytes(), b'old app' if fail else self.binary)
+                self.assertEqual(other.read_bytes(), b'existing wake list')
+                self.assertEqual(custom.read_bytes(), b'other account')
 
     def test_three_files_and_no_cloud_downloads(self):
         a = self.args()

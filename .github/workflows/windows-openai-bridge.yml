@@ -6,6 +6,9 @@ on:
     paths:
       - 'openai-bridge/**'
       - 'xiaoai-plus/config.ini.example'
+      - 'xiaoai-plus/keywords/keywords_nihao_liao.txt'
+      - 'setup/speaker.py'
+      - 'setup/tests/speaker_test.py'
       - '.github/workflows/windows-openai-bridge.yml'
   workflow_dispatch:
 
@@ -33,6 +36,8 @@ jobs:
         run: |
           if ($PSVersionTable.PSVersion.Major -ne 5) { throw "Expected Windows PowerShell 5.1" }
           .\openai-bridge\Start-Windows.cmd -Mode Test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\openai-bridge\.venv\Scripts\python.exe -X utf8 -m unittest discover -s setup/tests -p speaker_test.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/setup-python@v6
         with:

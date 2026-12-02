@@ -46,7 +46,23 @@
 
 原项目验证的设备是小米智能音箱 Pro **OH2P，固件 1.62.2**。旧豆包程序需要换成本分支构建的音箱应用。运行电脑自检和电脑语音均可跳过本节。
 
-若音箱**已安装原项目并具备管理连接**，可在同一台 Windows 电脑的 WSL2 Linux 中构建和更新应用。下面的操作需要 WSL 中可用的 Git、Make、Python 3、OpenSSH 客户端和支持 Linux 容器的 Docker。建议在 Linux 主目录检出本分支，保留脚本的 LF 换行。
+**Windows 原生更新。** 若音箱已安装原项目并具备受信任的管理连接，可从成功的构建中下载 `XiaoAI-Tutor-OH2P`，解压得到 `xiaoai-tutor-oh2p.tar.gz` 和 `SHA256SUMS.txt`。请同时解压同一分支的源码 ZIP 和电脑便携包，在 PowerShell 中进入源码根目录，按实际情况修改下面的路径。需要 Windows 自带或已经安装的 OpenSSH 客户端，以及原有的管理私钥和已核对的主机指纹记录。[音箱应用构建与下载](https://github.com/bowen-plus/xiaoai-doubao/actions/workflows/oh2p-tutor-app.yml) · [源码 ZIP](https://github.com/bowen-plus/xiaoai-doubao/archive/refs/heads/openai-realtime-windows.zip)
+
+```powershell
+$python = 'C:\XiaoAI-PC\runtime\python.exe'
+$appDir = 'C:\XiaoAI-OH2P'
+$pair = Join-Path $env:LOCALAPPDATA 'XiaoAI-OpenAI\pairing-parent-demo-liao'
+$digest = ((Get-Content (Join-Path $appDir 'SHA256SUMS.txt') -TotalCount 1) -split '\s+')[0]
+$update = @('setup/speaker.py','9','--host','192.168.1.30',
+  '--key',"$env:USERPROFILE\.ssh\xiaoai_doubao_rsa",'--known-hosts',"$env:USERPROFILE\.ssh\known_hosts",
+  '--package',(Join-Path $appDir 'xiaoai-tutor-oh2p.tar.gz'),'--package-sha',$digest,
+  '--openai-bridge-config',(Join-Path $pair 'config.ini'),'--bridge-ca',(Join-Path $pair 'openai-bridge-ca.crt'))
+& $python -X utf8 @update
+```
+
+最后一行只验证本地文件；加 `--check-only` 才连接音箱做只读检查，明确准备更新时加 `--execute`。上述是由家长试音的配对目录，儿童模式请选择菜单显示的独立目录。若手里是全新出厂设备，请先核对型号、固件及应用管理状态，出厂系统不能直接运行这个应用更新包。
+
+**在 WSL 中自行构建。** 也可以在同一台电脑的 WSL2 Linux 中构建和更新应用。下面的操作需要 WSL 中可用的 Git、Make、Python 3、OpenSSH 客户端和支持 Linux 容器的 Docker。建议在 Linux 主目录检出本分支，保留脚本的 LF 换行。
 
 ```bash
 cd ~
