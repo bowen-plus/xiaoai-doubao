@@ -6,7 +6,7 @@
 
 ## 使用 OpenAI 实时语音
 
-本分支增加了 Mac 中转模式。音箱在家庭网络内连接 Mac，由 Mac 使用 OpenAI API Key 和可选的本机 HTTP 代理。可以先在 Mac 上单独检查账号、模型和网络，再决定是否更新音箱。见 [OpenAI 版配置与测试](openai-bridge/README.md)。
+Windows 10 用户可以解压项目，打开 `openai-bridge` 文件夹，双击 `Start-Windows.cmd`。先检查 OpenAI API，再用电脑的麦克风和扬声器直接对话。接入已配置的小爱音箱时，Windows 电脑也可以充当语音中转。Mac 用户可使用终端版中转。[Windows 10 使用指南](openai-bridge/WINDOWS.md) · [Mac 使用指南](openai-bridge/README.md)
 
 ## 它能做什么
 

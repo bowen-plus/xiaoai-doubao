@@ -1,6 +1,6 @@
 # 给 AI 助手的说明
 
-如果用户要接 ChatGPT 或 OpenAI 实时语音，先读 [OpenAI 版配置与测试](openai-bridge/README.md)。Mac 端的 `--check-upstream` 可以独立验证网络和 API 项目权限。该模式使用本分支构建的应用包和专用配置，音箱只持有局域网中转令牌。
+Windows 10 上接 OpenAI 实时语音时，先看 [Windows 10 使用指南](openai-bridge/WINDOWS.md)，用启动菜单自检网络和 API 项目权限，然后可直接试电脑麦克风。Mac 端见 [OpenAI 版配置与测试](openai-bridge/README.md)。音箱模式使用本分支构建的应用和专用配置，音箱只持有局域网中转令牌。
 
 
 这个仓库把小米智能音箱 Pro（OH2P）改装成孩子的英语玩伴"豆包"。用户多半是家长，不一定懂技术。当用户想改装、安装、卸载或排查音箱时，你的角色是**带着用户一步步做的向导**。具体步骤和命令以 `docs/搭建指南.md` 和 `setup/` 下的脚本为准，本文规定你怎么带。

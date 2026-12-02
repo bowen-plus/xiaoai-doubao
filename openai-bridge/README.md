@@ -1,4 +1,6 @@
-# 小爱音箱接入 OpenAI 实时语音
+# 在 Mac 上给小爱音箱接入 OpenAI 实时语音
+
+使用 Windows 10 的电脑请打开 [Windows 10 使用指南](WINDOWS.md)，可直接运行自检、电脑语音对话或局域网中转。
 
 音箱负责唤醒、收音和播放。Mac 上的中转程序接收家庭局域网内的加密语音连接，再访问 OpenAI Realtime API。只有 Mac 持有 OpenAI API Key。关掉中转、让 Mac 睡眠或将 Mac 带离家中，都会中断这个语音模式。
 

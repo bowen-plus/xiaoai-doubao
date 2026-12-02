@@ -1,4 +1,5 @@
 import configparser
+import os
 from pathlib import Path
 import socket
 import ssl
@@ -18,12 +19,32 @@ class PreparationTest(unittest.TestCase):
                        host, "--out", target]
             subprocess.run(command, check=True, capture_output=True)
             config = configparser.ConfigParser()
-            config.read(target / "config.ini")
+            config.read(target / "config.ini", encoding="utf-8")
             token = (target / "bridge.token").read_text().strip()
             self.assertNotIn("api_key", config["realtime"])
             self.assertEqual(config["realtime.openai_bridge"]["token"], token)
             self.assertEqual(config["realtime.openai_bridge"]["host"], host)
-            self.assertEqual((target / "config.ini").stat().st_mode & 0o777, 0o600)
+            if os.name == "nt":
+                # Windows ACL rights differ from POSIX mode bits. Inspect the
+                # actual inherited identities on the secret-bearing files.
+                script = """
+$ErrorActionPreference = 'Stop'
+$sidType = [System.Security.Principal.SecurityIdentifier]
+$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$expected = @($user, 'S-1-5-18') | Sort-Object -Unique
+$root = $env:XIAOAI_PAIRING_TEST
+if (-not (Get-Acl -LiteralPath $root).AreAccessRulesProtected) { exit 1 }
+foreach ($name in 'config.ini','bridge.key','bridge.token') {
+    $acl = Get-Acl -LiteralPath (Join-Path $root $name)
+    $ids = @($acl.GetAccessRules($true, $true, $sidType) |
+        ForEach-Object { $_.IdentityReference.Value }) | Sort-Object -Unique
+    if (Compare-Object $expected $ids) { exit 1 }
+}
+"""
+                subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                               env={**os.environ, "XIAOAI_PAIRING_TEST": str(target)}, check=True)
+            else:
+                self.assertEqual((target / "config.ini").stat().st_mode & 0o777, 0o600)
             self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
             self.assertEqual((target / "bridge.token").read_text().strip(), token)
 

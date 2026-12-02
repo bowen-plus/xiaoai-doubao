@@ -14,7 +14,7 @@ from websockets.datastructures import Headers
 from websockets.exceptions import InvalidProxyStatus, InvalidStatus
 from websockets.http11 import Request, Response
 
-from bridge import authorize, diagnostic, main, relay_session
+from bridge import OpenAIWebSocket, Upstream, authorize, diagnostic, main, relay_session, upstream_proxy
 from speaker_protocol import PCM16Upsampler, decode_audio
 
 
@@ -42,8 +42,43 @@ class Socket:
 
 
 class SecurityAndAudioTests(unittest.TestCase):
+    def test_windows_uses_system_settings_including_bypass(self):
+        with (patch.dict(os.environ, {}, clear=True), patch("bridge.sys.platform", "win32"),
+              patch("urllib.request.getproxies", return_value={"https": "http://127.0.0.1:9123"}) as proxies,
+              patch("urllib.request.proxy_bypass", return_value=False) as bypass):
+            self.assertEqual(upstream_proxy(), "http://127.0.0.1:9123")
+            bypass.assert_called_once_with("api.openai.com:443")
+            bypass.return_value = True
+            self.assertIsNone(upstream_proxy())
+            bypass.return_value = False
+            proxies.return_value = {}
+            self.assertIsNone(upstream_proxy())
+
+    def test_explicit_settings_and_mac_default(self):
+        for platform, setting, expected in [
+            ("win32", "direct", None), ("win32", "http://127.0.0.1:6789", "http://127.0.0.1:6789"),
+            ("darwin", "", None),
+        ]:
+            with (self.subTest(platform=platform, setting=setting),
+                  patch.dict(os.environ, {"OPENAI_PROXY_URL": setting}, clear=True),
+                  patch("bridge.sys.platform", platform), patch("bridge.get_proxy") as discover):
+                self.assertEqual(upstream_proxy(), expected)
+                discover.assert_not_called()
+        with (patch.dict(os.environ, {"OPENAI_PROXY_URL": "https://example.invalid/subscription?secret=private"}),
+              self.assertRaises(SystemExit) as rejected):
+            upstream_proxy()
+        self.assertNotIn("private", str(rejected.exception))
+
+    def test_credentials_stay_on_fixed_origin(self):
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "TEST_SECRET", "OPENAI_PROXY_URL": "direct"}, clear=True):
+            self.assertNotIn("TEST_SECRET", repr(Upstream.from_environment()))
+        redirect = InvalidStatus(Response(307, "redirect", Headers([("Location", "wss://example.invalid")])))
+        self.assertIs(OpenAIWebSocket.process_redirect(None, redirect), redirect)
+
     def test_proxy_and_provider_diagnostics(self):
-        for error, code, label in [(InvalidStatus, 403, "OpenAI HTTP 403"),
+        for error, code, label in [(InvalidStatus, 401, "OpenAI HTTP 401"),
+                                   (InvalidStatus, 403, "OpenAI HTTP 403"),
+                                   (InvalidStatus, 429, "OpenAI HTTP 429"),
                                    (InvalidProxyStatus, 407, "Proxy rejected the tunnel (HTTP 407)")]:
             with self.subTest(code=code):
                 detail = error(Response(code, "rejected", Headers(), body=b"SECRET BODY"))
@@ -175,7 +210,7 @@ class CheckUpstreamTests(unittest.IsolatedAsyncioTestCase):
 
         settings = {"OPENAI_API_KEY": "test-key", "OPENAI_PROXY_URL": "http://127.0.0.1:5678",
                     "OPENAI_REALTIME_MODEL": "selected-realtime-model"}
-        with patch.dict(os.environ, settings, clear=True), patch("bridge.connect", fake_connect):
+        with patch.dict(os.environ, settings, clear=True), patch("bridge.OpenAIWebSocket", fake_connect):
             with redirect_stdout(io.StringIO()):
                 await main(check_upstream=True)
         self.assertEqual(len(connections), 1)

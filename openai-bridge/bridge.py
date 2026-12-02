@@ -9,17 +9,74 @@ import logging
 import os
 import re
 import ssl
+import sys
+from dataclasses import dataclass
 from http import HTTPStatus
 from urllib.parse import urlencode, urlsplit
 
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed, InvalidProxy, InvalidProxyStatus, InvalidStatus, ProxyError
+from websockets.uri import get_proxy, parse_uri
 
 from speaker_protocol import PCM16Upsampler, decode_audio
 
 LOG = logging.getLogger("xiaoai.bridge")
 ASR = "conversation.item.input_audio_transcription."
+REALTIME_URL = "wss://api.openai.com/v1/realtime"
+
+
+class OpenAIWebSocket(connect):
+    def process_redirect(self, exc):
+        # Keep the API key on the original endpoint even if a peer redirects.
+        return exc
+
+
+def upstream_proxy():
+    value = os.environ.get("OPENAI_PROXY_URL", "").strip()
+    if not value:
+        value = "system" if sys.platform == "win32" else "direct"
+    if value.lower() == "direct":
+        return None
+    if value.lower() == "system":
+        # websockets uses urllib's Windows proxy settings, environment and bypass list.
+        value = get_proxy(parse_uri(REALTIME_URL))
+        if value is None:
+            return None
+    try:
+        address = urlsplit(value)
+        valid = (address.scheme in ("http", "https") and address.hostname
+                 and address.port != 0 and address.path in ("", "/")
+                 and not address.query and not address.fragment
+                 and not any(char.isspace() for char in value))
+    except ValueError:
+        valid = False
+    if not valid:
+        raise SystemExit("Set OPENAI_PROXY_URL to system, direct or an HTTP(S) proxy listener address, "
+                         "such as http://127.0.0.1:PORT.")
+    return value
+
+
+@dataclass(frozen=True, repr=False)
+class Upstream:
+    key: str
+    model: str
+    voice: str
+    proxy: str | None
+
+    @classmethod
+    def from_environment(cls):
+        key = os.environ.get("OPENAI_API_KEY", "").strip()
+        if not key:
+            raise SystemExit("Set OPENAI_API_KEY to an OpenAI Platform project key.")
+        return cls(key=key, model=os.environ.get("OPENAI_REALTIME_MODEL", "gpt-realtime-2.1-mini"),
+                   voice=os.environ.get("OPENAI_REALTIME_VOICE", "marin"), proxy=upstream_proxy())
+
+    def connect(self):
+        uri = REALTIME_URL + "?" + urlencode({"model": self.model})
+        return OpenAIWebSocket(uri, additional_headers={"Authorization": "Bearer " + self.key},
+                               proxy=self.proxy, open_timeout=10, close_timeout=2,
+                               compression=None, max_size=1024 * 1024)
 
 
 class UpstreamError(ValueError):
@@ -274,7 +331,7 @@ def diagnostic(exc, using_proxy):
     if isinstance(exc, UpstreamError):
         return "OpenAI rejected the session (" + exc.code + "). Check the model, voice and project settings."
     if isinstance(exc, ssl.SSLError):
-        return "TLS validation or negotiation failed. Check the Mac certificate trust store and system clock."
+        return "TLS validation or negotiation failed. Check the computer's certificate trust store and system clock."
     if isinstance(exc, asyncio.TimeoutError):
         return "Timed out waiting for the proxy or OpenAI." if using_proxy else "Timed out waiting for OpenAI."
     if isinstance(exc, OSError):
@@ -285,40 +342,19 @@ def diagnostic(exc, using_proxy):
 
 
 async def main(check_upstream=False):
-    key = os.environ.get("OPENAI_API_KEY", "").strip()
-    if not key:
-        raise SystemExit("Set OPENAI_API_KEY to an OpenAI Platform project key.")
+    settings = Upstream.from_environment()
     silence_ms = int(os.environ.get("BRIDGE_SILENCE_MS", "1200"))
     if not 150 <= silence_ms <= 5000:
         raise SystemExit("BRIDGE_SILENCE_MS must be between 150 and 5000")
-    model = os.environ.get("OPENAI_REALTIME_MODEL", "gpt-realtime-2.1-mini")
-    voice = os.environ.get("OPENAI_REALTIME_VOICE", "marin")
-    proxy = os.environ.get("OPENAI_PROXY_URL") or None
-    if proxy:
-        try:
-            address = urlsplit(proxy)
-            valid = (address.scheme in ("http", "https") and address.hostname
-                     and address.port != 0 and address.path in ("", "/")
-                     and not address.query and not address.fragment)
-        except ValueError:
-            valid = False
-        if not valid:
-            raise SystemExit("Set OPENAI_PROXY_URL to the HTTP(S) proxy listener address, such as http://127.0.0.1:PORT.")
-    uri = "wss://api.openai.com/v1/realtime?" + urlencode({"model": model})
-
-    def open_upstream():
-        return connect(uri, additional_headers={"Authorization": "Bearer " + key},
-                       proxy=proxy, open_timeout=10, close_timeout=2,
-                       compression=None, max_size=1024 * 1024)
-
     if check_upstream:
         try:
-            async with open_upstream() as upstream:
+            async with settings.connect() as upstream:
                 create = {"type": "session.create", "session": {"instructions": ""}}
-                await asyncio.wait_for(configure_upstream(upstream, create, voice, silence_ms), 12)
+                await asyncio.wait_for(configure_upstream(upstream, create, settings.voice, silence_ms), 12)
         except Exception as exc:
-            raise SystemExit(diagnostic(exc, bool(proxy))) from None
-        print(f"OpenAI Realtime OK: {model}, {voice}, gpt-transcribe. No audio sent or response requested.")
+            raise SystemExit(diagnostic(exc, bool(settings.proxy))) from None
+        print(f"OpenAI Realtime OK: {settings.model}, {settings.voice}, gpt-transcribe. "
+              "No audio sent or response requested.")
         return
 
     token = os.environ.get("BRIDGE_TOKEN", "")
@@ -333,10 +369,10 @@ async def main(check_upstream=False):
 
     async def handle(speaker):
         try:
-            async with open_upstream() as upstream:
-                await relay_session(speaker, upstream, voice=voice, silence_ms=silence_ms)
+            async with settings.connect() as upstream:
+                await relay_session(speaker, upstream, voice=settings.voice, silence_ms=silence_ms)
         except Exception as exc:
-            LOG.warning("Session ended: %s", diagnostic(exc, bool(proxy)))
+            LOG.warning("Session ended: %s", diagnostic(exc, bool(settings.proxy)))
             try:
                 await send(speaker, {"type": "error", "error": {"message": "Voice bridge session unavailable"}})
             except ConnectionClosed:
@@ -345,7 +381,7 @@ async def main(check_upstream=False):
     async with serve(handle, host, port, ssl=tls,
                      process_request=lambda conn, req: authorize(conn, req, token),
                      compression=None, max_size=1024 * 1024, close_timeout=2):
-        LOG.info("Listening on %s:%d; model %s", host, port, model)
+        LOG.info("Listening on %s:%d; model %s", host, port, settings.model)
         await asyncio.Future()
 
 
