@@ -27,7 +27,12 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends espeak-ng
-          python -m pip install 'numpy<2' 'sherpa-onnx==1.12.25'
+          python -m pip install 'numpy<2'
+          # Upstream archives this exact speaker-engine revision in its CPU wheel index.
+          python -m pip install --only-binary=:all: \
+            --find-links https://k2-fsa.github.io/sherpa/onnx/cpu.html \
+            'sherpa-onnx==1.12.25' 'sherpa-onnx-core==1.12.25'
+          python -c "from importlib.metadata import version; import sherpa_onnx; assert version('sherpa-onnx') == '1.12.25'; assert hasattr(sherpa_onnx.KeywordSpotter, 'get_result')"
       - name: Replay synthesized Mandarin speech against the pinned speaker model
         run: |
           curl --fail --location --retry 3 --output "$RUNNER_TEMP/kws.tar.bz2" \
